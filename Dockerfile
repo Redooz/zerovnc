@@ -1,11 +1,11 @@
 # Pinned Bun matches bun.lock and package.json. Dependencies come from the
 # lockfile only. No secrets are copied in; they are injected at runtime.
-FROM oven/bun:1.4.2-slim AS deps
+FROM oven/bun:1.5.0-slim AS deps
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
-FROM oven/bun:1.4.2-slim
+FROM oven/bun:1.5.0-slim
 ENV NODE_ENV=production \
     PORT=8080 \
     DATABASE_PATH=/app/data/agent.sqlite \
