@@ -8,8 +8,6 @@ export class SqliteTaskRepository implements TaskRepository {
 
   async save(task: Task): Promise<void> {
     const row = taskToRow(task);
-    // Check and write in one transaction so a terminal task can never be
-    // overwritten, even by a concurrent writer.
     const write = this.db.transaction(() => {
       const stored = this.db
         .query<{ status: string }, [string]>("SELECT status FROM tasks WHERE id = ?")

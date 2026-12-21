@@ -1,5 +1,3 @@
-// Records every decision call exactly as sent and answered, so a surprising result can
-// be inspected instead of guessed at. Images are noted by size, never inlined.
 import { renderState, toWire } from "../../src/adapters/outbound/openrouter/decision-adapter.ts";
 import type { DecisionQuestionWire } from "../../src/adapters/outbound/openrouter/openrouter-client.ts";
 import type { PromptFile } from "../../src/adapters/outbound/openrouter/prompt-file.ts";
@@ -11,7 +9,6 @@ import type { DecisionAnswer } from "../../src/domain/decisions/decision.ts";
 export interface DecisionTrace {
   readonly model: string;
   readonly questionId: string;
-  // Exactly the question and state text sent to the Decisions API.
   readonly wire: DecisionQuestionWire;
   readonly state: string;
   readonly imageBytes: number | null;

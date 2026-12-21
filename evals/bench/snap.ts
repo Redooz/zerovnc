@@ -1,12 +1,3 @@
-// Dataset capture helper. Usage:
-//   bun run evals/bench/snap.ts <name> [step ...]
-// Steps run in order before the capture:
-//   click:x,y   press and release the left button (held 150 ms)
-//   type:text   clear the focused field (End, then Backspace), then type text
-//   key:chord   press a key chord, e.g. key:Return or key:ctrl+a
-//   wait:ms     pause
-// Saves evals/bench/dataset/raw/<name>.{png,rgba,json}. This tool is for dataset
-// capture only; the benchmark itself never sends input.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { VncDesktopSessionFactory } from "../../src/adapters/outbound/vnc/vnc-desktop-session.ts";
@@ -40,7 +31,6 @@ try {
       await session.pointer({ buttons: 0, x, y, signal });
       await Bun.sleep(1200);
     } else if (verb === "type") {
-      // ctrl+a did not select field text on this desktop; clear with End + Backspace.
       for (const keysym of keysymsForChord("End") ?? []) await press(keysym);
       for (let i = 0; i < 40; i++) for (const keysym of keysymsForChord("BackSpace") ?? []) await press(keysym);
       for (const keysym of keysymsForText(arg)) await press(keysym);

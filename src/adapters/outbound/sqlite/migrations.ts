@@ -1,5 +1,3 @@
-// Ordered, append-only schema migrations. Never edit an applied migration;
-// add a new version instead.
 export interface Migration {
   readonly version: number;
   readonly name: string;

@@ -1,10 +1,5 @@
-// Execution vocabulary used by later phases. Defined now so that ports, traces,
-// and evals share one language.
-
 import type { TaskId } from "../tasks/task.ts";
 
-// Observation types live in domain/perception/observation.ts; re-exported so
-// execution code has one import path.
 export type { Observation, ObservedElement } from "../perception/observation.ts";
 
 export type Action =
@@ -19,7 +14,6 @@ export type Action =
 export interface Plan {
   readonly goal: string;
   readonly steps: readonly string[];
-  // Explicit, checkable conditions that mean the goal is reached.
   readonly completionConditions: readonly string[];
 }
 
@@ -51,7 +45,6 @@ export type TraceEventKind =
   | "task_finished"
   | "error";
 
-// One trace event. Every event carries task and span identifiers.
 export interface TraceEvent {
   readonly taskId: TaskId;
   readonly spanId: string;

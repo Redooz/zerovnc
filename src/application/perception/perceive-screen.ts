@@ -18,7 +18,6 @@ export type PerceptionOutcome =
       readonly fallbackReason: string | null;
       readonly rejectedElements: number;
       readonly rejections: readonly string[];
-      // "hit": no model was called, the validated draft of an identical earlier frame was reused.
       readonly cache: "hit" | "miss" | "off";
     }
   | {
@@ -33,7 +32,6 @@ export interface PerceiveScreenDeps {
   readonly fallback: ModelRoute<PerceptionRequest, PerceptionOutput>;
   readonly timeoutMs: number;
   readonly observe?: ModelCallObserver;
-  // Task-scoped exact-frame cache. `version` is the perception prompt/schema version.
   readonly cache?: { readonly store: PerceptionFrameCache; readonly version: string };
 }
 
@@ -43,8 +41,6 @@ export interface PerceiveInput {
   readonly signal: AbortSignal;
 }
 
-// Turns one screenshot into a validated observation, or an explicit abstention.
-// Missing or ungroundable evidence is never filled in with guesses.
 export class PerceiveScreen {
   constructor(private readonly deps: PerceiveScreenDeps) {}
 
@@ -64,7 +60,6 @@ export class PerceiveScreen {
     let fallbackReason: string | null;
     let cacheState: "hit" | "miss" | "off" = cache === undefined ? "off" : "miss";
     if (cached !== null) {
-      // Exact frame seen before: reuse the validated draft, with no model call, tokens, or cost.
       cacheState = "hit";
       result = {
         draft: cached.output.draft,
@@ -137,7 +132,6 @@ export class PerceiveScreen {
           fallbackReason,
         };
       }
-      // Only drafts that passed observation validation are cached, never failures or abstentions.
       if (cache !== undefined && key !== null && cacheState === "miss") cache.store.set(key, result, fallbackReason);
       return {
         status: "observed",

@@ -1,10 +1,6 @@
-// Typed decisions. A decision model answers one bounded question about observed
-// evidence. Each question kind has its own answer shape, and every question
-// offers an explicit "insufficient_evidence" option so abstention is always possible.
 export const INSUFFICIENT_EVIDENCE = "insufficient_evidence" as const;
 export const NONE_OPTION = "none" as const;
 
-// Probabilities may not be exactly 1 after rounding; this tolerance absorbs it.
 export const PROBABILITY_SUM_TOLERANCE = 0.01;
 
 export interface QuestionOption {
@@ -12,7 +8,6 @@ export interface QuestionOption {
   readonly label: string;
 }
 
-// Yes/no judgment. The answer is "yes", "no", or abstention.
 export interface BooleanQuestion {
   readonly kind: "boolean";
   readonly id: string;
@@ -20,11 +15,6 @@ export interface BooleanQuestion {
   readonly criteria: string;
 }
 
-// Selection among distinct options.
-// abstention "option" (default): options must include "none" and "insufficient_evidence".
-// abstention "threshold": the question offers only candidates; the caller abstains when
-// the top probability is below its threshold. Used when the model abstains too readily
-// when an explicit abstention option is offered (see Phase 3 progress log).
 export interface ChoiceQuestion {
   readonly kind: "choice";
   readonly id: string;
@@ -34,7 +24,6 @@ export interface ChoiceQuestion {
   readonly abstention?: "option" | "threshold";
 }
 
-// Ordered levels with observable criteria. Must include "insufficient_evidence".
 export interface ScoreQuestion {
   readonly kind: "score";
   readonly id: string;
@@ -49,7 +38,6 @@ export type BooleanAnswer = {
   readonly kind: "boolean";
   readonly questionId: string;
   readonly answer: "yes" | "no" | typeof INSUFFICIENT_EVIDENCE;
-  // Probability that the answer is "yes".
   readonly probabilityYes: number;
   readonly confidence: number;
   readonly evidenceIds: readonly string[];
@@ -84,7 +72,6 @@ export class DecisionError extends Error {
 
 const ID = /^[A-Za-z0-9_-]{1,60}$/;
 
-// Checks question definitions. Rejects duplicate options and missing abstention options.
 export function questionIssues(question: DecisionQuestion): string[] {
   const issues: string[] = [];
   if (!ID.test(question.id)) issues.push("question id must be 1-60 letters, digits, '_' or '-'");
@@ -135,8 +122,6 @@ function distributionIssues(
   return issues;
 }
 
-// Checks that an answer matches its question: same question id and kind, options
-// drawn from the question, and probabilities in range. Returns all issues found.
 export function answerIssues(question: DecisionQuestion, answer: DecisionAnswer): string[] {
   const issues: string[] = [];
   if (answer.questionId !== question.id) issues.push("answer belongs to a different question");

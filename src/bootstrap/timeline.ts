@@ -1,4 +1,3 @@
-// Prints the trace of one task: bun run timeline <task-id>
 import { loadConfig, ConfigError } from "./config.ts";
 import { openDatabase } from "../adapters/outbound/sqlite/database.ts";
 import { SqliteTraceRepository } from "../adapters/outbound/sqlite/sqlite-trace-repository.ts";

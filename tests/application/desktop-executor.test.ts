@@ -18,7 +18,6 @@ type Event =
   | { kind: "key"; down: boolean; keysym: number }
   | { kind: "capture"; observationId: string };
 
-// Records every input in order. `failAt` makes the Nth input (1-based) throw.
 class RecordingSession implements DesktopSession {
   readonly screen = { width: W, height: H };
   readonly events: Event[] = [];
@@ -154,7 +153,7 @@ describe("desktop executor", () => {
   test("a failed input stops the batch, discards the rest, and releases held keys", async () => {
     const { session, executor } = setup();
     const id = await observed(executor);
-    session.failAt = 2; // Control down succeeds, 'a' down fails.
+    session.failAt = 2;
     const results: ActionResult[] = await executor.run([
       { kind: "select_all_and_type", text: "x", observationId: id },
       { kind: "click", x: 1, y: 1, observationId: id },
@@ -301,7 +300,6 @@ describe("desktop executor", () => {
       screen: { width: W, height: H },
       signal: controller.signal,
       deadlineAt,
-      // The clock reads past the deadline when cleanup runs, so no release may be sent.
       now: () => deadlineAt.getTime() + 1,
       timing: { clickHoldMs: 2_000, repaintMs: 0, keyGapMs: 0 },
     });

@@ -5,8 +5,6 @@ import { errorJson, json } from "../http-responses.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
-// Maps the HTTP request/response to the handler contract. JSON field names
-// (`task_id`, `estado`, `resumen`) are fixed by the challenge API.
 export async function createTaskController(request: Request, handler: SubmitTaskHandler): Promise<Response> {
   const raw = await readBodyLimited(request);
   if (raw === null) return errorJson(413, "request body too large");
@@ -20,7 +18,6 @@ export async function createTaskController(request: Request, handler: SubmitTask
 
   const parsed = TaskSubmissionSchema.safeParse(parsedJson);
   if (!parsed.success) {
-    // Report the failing field paths only; never echo submitted values (passwords).
     return errorJson(400, `invalid request: ${invalidFields(parsed.error)}`);
   }
 

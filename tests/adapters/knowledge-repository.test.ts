@@ -58,7 +58,6 @@ describe("SqliteKnowledgeRepository", () => {
     await save(repository, Array.from({ length: MAX_STEPS_PER_NOTE + 5 }, (_, i) => `step-${i}`));
     await save(repository, ["x".repeat(500)]);
     const stored = await repository.forApp("app-1", 10);
-    // Empty dropped; the step count is capped; a single over-long step is truncated.
     expect(stored).toHaveLength(2);
     const lengths = stored.map((note) => note.steps.length).sort((x, y) => y - x);
     expect(lengths).toEqual([MAX_STEPS_PER_NOTE, 1]);

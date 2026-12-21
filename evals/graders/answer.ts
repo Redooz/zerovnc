@@ -1,6 +1,5 @@
 import type { CheckResult } from "./result.ts";
 
-// Finds the `respuesta:` line. Only the first such line is graded.
 const RESPUESTA_LINE = /^\s*respuesta\s*:\s*(.*)$/im;
 
 export function gradeAnswer(expected: string | undefined, summary: string): CheckResult {
@@ -18,7 +17,6 @@ export function gradeAnswer(expected: string | undefined, summary: string): Chec
   const actualParts = value.split(";").map((part) => part.trim());
 
   if (expectedParts.length === 1) {
-    // Single answer: a numeric expectation compares the first number on the line.
     const expectedValue = expectedParts[0] ?? "";
     const ok = isNumeric(expectedValue)
       ? firstNumber(value) === normalizeNumber(expectedValue)
@@ -30,7 +28,6 @@ export function gradeAnswer(expected: string | undefined, summary: string): Chec
     };
   }
 
-  // Two or more answers: same count, same order, separated by ';'.
   if (actualParts.length !== expectedParts.length) {
     return {
       name: "respuesta",
@@ -56,10 +53,6 @@ export function isNumeric(value: string): boolean {
   return /^-?\d+(?:[.,]\d+)*$/.test(value.trim());
 }
 
-// Canonical form of a number token. Groups of exactly three digits after a
-// separator are thousands ("1.245" -> 1245). Otherwise the separator is a
-// decimal point ("4,5" -> 4.5). Anything else is kept as written, so it fails
-// rather than matching by accident.
 export function normalizeNumber(value: string): string {
   const trimmed = value.trim();
   const negative = trimmed.startsWith("-");
@@ -76,7 +69,6 @@ export function normalizeNumber(value: string): string {
   return (negative ? "-" : "") + canonical;
 }
 
-// First number on the text, using the same canonical form.
 export function firstNumber(text: string): string | null {
   const match = /-?\d+(?:[.,]\d+)*/.exec(text);
   return match === null ? null : normalizeNumber(match[0]);

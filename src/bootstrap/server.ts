@@ -1,5 +1,3 @@
-// Composition root: builds adapters, injects them into use cases, and returns
-// the HTTP handler. The only place that knows concrete adapter classes.
 import type { Database } from "bun:sqlite";
 import type { AppConfig } from "./config.ts";
 import { ExecuteTask } from "../application/usecases/execute-task.ts";
@@ -29,8 +27,6 @@ import type { AgentPlanner } from "../application/ports/agent-planner.ts";
 import { DEFAULT_FRAME_CACHE_ENTRIES, DEFAULT_FRAME_CACHE_TTL_MS } from "../application/perception/frame-cache.ts";
 import type { AgentRuntime } from "../application/usecases/execute-task.ts";
 
-// Bounds on shutdown: lease holders get this long to release, and trace writes get
-// this long to flush. Neither can hold up the process indefinitely.
 export const SHUTDOWN_GRACE_MS = 3_000;
 export const TRACE_FLUSH_MS = 2_000;
 import { RandomIdGenerator } from "../adapters/outbound/system/random-id-generator.ts";
@@ -41,24 +37,19 @@ export interface AppOverrides {
   readonly clock?: Clock;
   readonly ids?: IdGenerator;
   readonly logger?: Logger;
-  // Use ":memory:" in tests. Defaults to config.databasePath.
   readonly databasePath?: string;
   readonly desktopSessions?: DesktopSessionFactory;
   readonly artifacts?: ArtifactStore;
-  // Model routes and planner. Tests pass doubles; production builds them from configuration.
   readonly models?: ModelRoutes;
   readonly planner?: AgentPlanner;
 }
 
-// Per-call time limits for model requests. The task deadline also stops them (lease signal).
 export const PERCEPTION_TIMEOUT_MS = 60_000;
 export const GROUNDING_TIMEOUT_MS = 60_000;
 
 export interface App {
   readonly fetch: (request: Request) => Promise<Response>;
-  // Marks tasks left `en_curso` by a previous process as `fallida`.
   recoverInterruptedTasks(): Promise<number>;
-  // Cancels running tasks, waits for them, and closes the database.
   shutdown(): Promise<void>;
   readonly database: Database;
 }
@@ -74,7 +65,6 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): App 
   const ownership = new DesktopOwnership(clock);
   const traceRecorder = new TraceRecorder(
     { repository: new SqliteTraceRepository(database), clock, ids, logger },
-    // Provider credentials are registered for redaction as well.
     [config.bearerToken, config.openRouterApiKey],
   );
   const models = overrides.models ?? createModelRoutes(config, logger);
@@ -144,8 +134,6 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): App 
       if (closed) return;
       closed = true;
       const started = Date.now();
-      // Cancel running tasks first; each one releases its desktop before finishing.
-      // A task that ignores cancellation must not hold shutdown past the grace period.
       const stopped = await settledWithin(scheduler.stop(), SHUTDOWN_GRACE_MS);
       if (!stopped) logger.error("tasks still running at shutdown", {});
       const remaining = SHUTDOWN_GRACE_MS - (Date.now() - started);

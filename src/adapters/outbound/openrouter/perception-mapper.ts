@@ -1,6 +1,3 @@
-// Maps raw perception model text to domain elements. Lives beside the adapter:
-// provider wording never leaks into the domain. Malformed envelopes fail the
-// whole reply; individual elements that cannot be grounded are dropped and counted.
 import { z } from "zod";
 import { ModelCallError } from "../../../application/ports/model-call-error.ts";
 import type { PerceptionDraft } from "../../../application/ports/perception-model.ts";
@@ -49,10 +46,6 @@ export interface ScreenSize {
   readonly height: number;
 }
 
-// Compact element form (perception.v5): short keys, defaults omitted.
-//   i id, l label, k kind, b [x,y,w,h], v text value, s "empty" | "unknown", d 1 disabled, h 1 hidden.
-// Anything that is not recognizable as compact is returned unchanged, so the long form (perception.v3
-// and v4) still maps, and a malformed compact element fails the same schema checks as any other.
 export function expandCompactElement(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
   const e = raw as Record<string, unknown>;
@@ -86,7 +79,6 @@ export function mapPerceptionReply(text: string, screen: ScreenSize): Perception
   const elementsRaw = envelope.data.elements.map(expandCompactElement);
   const relationsRaw = (envelope.data.relations ?? []).map(expandCompactRelation);
 
-  // Ids that appear more than once are ambiguous: every copy is rejected.
   const idCounts = new Map<string, number>();
   for (const raw of elementsRaw) {
     const id = typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "string"
@@ -104,8 +96,6 @@ export function mapPerceptionReply(text: string, screen: ScreenSize): Perception
   };
   for (const raw of elementsRaw) {
     let result = ElementSchema.safeParse(raw);
-    // An element whose only defect is its value keeps its label and box; the value is
-    // recorded as unknown (never invented) and the repair is noted.
     if (!result.success && result.error.issues.every((issue) => issue.path[0] === "value") && typeof raw === "object" && raw !== null) {
       const repaired = ElementSchema.safeParse({ ...(raw as Record<string, unknown>), value: { state: "unknown" } });
       if (repaired.success) {
@@ -119,14 +109,12 @@ export function mapPerceptionReply(text: string, screen: ScreenSize): Perception
       reject(who, `schema ${issue?.path.join(".") ?? ""} ${issue?.message ?? ""}`.trim());
       continue;
     }
-    // `disabled` is kept only when true; false and absent mean the same thing.
     const { disabled, ...rest } = result.data;
     const element: ObservedElement = disabled === true ? { ...rest, disabled: true } : rest;
     if ((idCounts.get(element.id) ?? 0) > 1) {
       reject(element.id, "duplicate id");
       continue;
     }
-    // Check the element alone against the observation contract (bounds, id shape, sizes).
     const issues = observationIssues({
       id: "probe",
       width: screen.width,
@@ -142,7 +130,6 @@ export function mapPerceptionReply(text: string, screen: ScreenSize): Perception
     elements.push(element);
   }
 
-  // Relations are kept only when both ends survived; dangling relations are dropped.
   const kept = new Set(elements.map((element) => element.id));
   const relations: ElementRelation[] = [];
   for (const raw of relationsRaw) {

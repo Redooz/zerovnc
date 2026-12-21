@@ -1,8 +1,5 @@
 import { abortError, DesktopError } from "../../../domain/desktop/errors.ts";
 
-// Buffers incoming bytes and hands out exact-length reads. WebSocket messages do
-// not line up with RFB messages, so one read may span several chunks.
-// Only one read may be pending at a time.
 export class RfbReader {
   private chunks: Uint8Array[] = [];
   private available = 0;
@@ -10,7 +7,6 @@ export class RfbReader {
   private wake: (() => void) | null = null;
   private total = 0;
 
-  // Bytes pushed so far, whether or not they have been consumed.
   get receivedBytes(): number {
     return this.total;
   }
@@ -23,14 +19,12 @@ export class RfbReader {
     this.notify();
   }
 
-  // Marks the byte stream as ended. Reads that cannot be satisfied then fail.
   close(reason: string): void {
     this.closedReason ??= reason;
     this.notify();
   }
 
   async take(n: number, signal: AbortSignal): Promise<Uint8Array> {
-    // Checked even when bytes are already buffered, so cancelled work stops reading.
     if (signal.aborted) throw abortError(signal);
     while (this.available < n) {
       if (signal.aborted) throw abortError(signal);

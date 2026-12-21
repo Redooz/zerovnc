@@ -129,7 +129,7 @@ describe("freshness and safety of acting tools", () => {
     expect((await h.call("replace_field", { field: "Nombre", text: "Ana" })).status).toBe("ok");
     const inputs = inputsOf(h.desk.log);
     expect(inputs[0]).toBe("pointer:1@3,3");
-    expect(inputs).toContain("key:down:65507"); // Control held for select-all
+    expect(inputs).toContain("key:down:65507");
     expect(inputs.indexOf("key:down:65507")).toBeLessThan(inputs.indexOf("key:down:65"));
     expect(h.state.inputVersion).toBe(1);
   });

@@ -1,8 +1,4 @@
-// Maps the application tool set to Pi tool definitions. Schemas are passed through as JSON
-// Schema (TypeBox Unsafe wrapper); results are mapped to Pi content blocks. Desktop tools run
-// sequentially. No business logic here: every call is delegated to the ToolSet.
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { Type } from "typebox";
 import type { ToolSet } from "../../../application/tools/contract.ts";
 
 export function toPiTools(tools: ToolSet): AgentTool[] {
@@ -10,7 +6,7 @@ export function toPiTools(tools: ToolSet): AgentTool[] {
     name: descriptor.name,
     label: descriptor.name,
     description: descriptor.description,
-    parameters: Type.Unsafe<Record<string, unknown>>(descriptor.parameters),
+    parameters: descriptor.parameters,
     executionMode: "sequential",
     async execute(toolCallId, params, signal): Promise<AgentToolResult<{ status: string }>> {
       const result = await tools.invoke(descriptor.name, params, {

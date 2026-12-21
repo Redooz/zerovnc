@@ -13,7 +13,6 @@ function loaded(id: string, estado: "terminada" | "fallida", extra: Record<strin
   return { fixture: PracticeFixtureSchema.parse(raw), raw, file: `${id}.json` };
 }
 
-// Fake clock: each sleep advances time, so no real waiting happens.
 function fakeTime() {
   let t = 0;
   return { now: () => t, sleep: async (ms: number) => void (t += ms) };
@@ -109,7 +108,6 @@ describe("runEvaluation", () => {
 
   test("a result that arrives after the limit does not count as success", async () => {
     const time = fakeTime();
-    // The agent reports terminada, but only after 301 s.
     const agent = new ScriptedAgent(() => {
       return time.now() >= 301_000 ? { estado: "terminada", resumen: "Hecho." } : { estado: "en_curso", resumen: "" };
     });
@@ -131,9 +129,6 @@ describe("runEvaluation", () => {
 
   test("the five-minute limit starts after the desktop reset", async () => {
     const time = fakeTime();
-    // Reset takes 250 s and is not part of the task budget. The task then
-    // finishes about 55 s after submission: 305 s total, which only passes if
-    // the reset time is excluded.
     const desktop: DesktopControl = {
       reset: async () => {
         await time.sleep(250_000);
@@ -229,7 +224,6 @@ describe("HTTP agent client timeouts", () => {
       fetch: (req) => (req.method === "POST" ? Response.json({ task_id: "t1" }) : new Promise<Response>(() => {})),
     });
     try {
-      // Fixed request timeout is 10 s; the task limit is 300 ms. The run must end near 300 ms.
       const client = new HttpAgentClient(`http://localhost:${server.port}`, "token-for-test-only-123", 10_000);
       const started = Date.now();
       const report = await runEvaluation({
@@ -255,7 +249,6 @@ describe("HTTP agent client timeouts", () => {
       port: 0,
       fetch: async (req) => {
         if (req.method === "POST") return Response.json({ task_id: "t1" });
-        // Answers "terminada" only after the 300 ms limit has passed.
         await Bun.sleep(600);
         return Response.json({ estado: "terminada", resumen: "respuesta: 45" });
       },

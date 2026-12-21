@@ -17,8 +17,6 @@ export interface GradedRun {
   readonly checks: readonly CheckResult[];
 }
 
-// Combines every deterministic grader. Summary-based checks run even if the
-// app-state evidence is missing, so the report still shows what was observed.
 export function gradeRun(
   fixture: PracticeFixture,
   outcome: AgentOutcome,

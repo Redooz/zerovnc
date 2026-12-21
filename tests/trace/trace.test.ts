@@ -142,9 +142,8 @@ describe("screenshot artifacts", () => {
     const png = encodeRgbaPng(2, 1, shot.rgba);
     expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
     const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-    expect(view.getUint32(16)).toBe(2); // width
-    expect(view.getUint32(20)).toBe(1); // height
-    // IDAT data starts after the IHDR chunk (8 + 25 bytes) plus 8 bytes of IDAT header.
+    expect(view.getUint32(16)).toBe(2);
+    expect(view.getUint32(20)).toBe(1);
     const idatLength = view.getUint32(33);
     const idat = png.subarray(41, 41 + idatLength);
     expect([...inflateSync(idat)]).toEqual([0, 255, 0, 0, 255, 0, 255, 0, 255]);

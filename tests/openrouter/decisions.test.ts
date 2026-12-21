@@ -90,7 +90,6 @@ describe("OpenRouterDecisionModel", () => {
 
     expect(body.model).toBe("jev-latest");
     expect(body.state).toContain("- e2: button \"Guardar\"");
-    // The intent lives in the state: the Decisions API barely reads the separate question field.
     expect(body.state).toContain("Question: Which control saves?");
     expect(body.questions["select-control"].type).toBe("choice");
     expect(body.questions["select-control"].criteria).toEqual({ e1: "Cancelar", e2: "Guardar", none: "none", insufficient_evidence: "unclear" });

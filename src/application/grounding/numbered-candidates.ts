@@ -1,6 +1,3 @@
-// Direct-image grounding: candidates are numbered on the screenshot, the decision
-// model picks a number, and code maps the number back to an observed element.
-// The mapping lives here so the model never outputs coordinates.
 import { INSUFFICIENT_EVIDENCE, NONE_OPTION, type ChoiceQuestion } from "../../domain/decisions/decision.ts";
 import { type ControlKind, type NumberedBox, type Observation, type ObservedElement } from "../../domain/perception/observation.ts";
 import type { EvidenceItem } from "../ports/decision-model.ts";
@@ -10,7 +7,6 @@ export const MAX_NUMBERED_CANDIDATES = 40;
 
 export interface NumberedEntry {
   readonly number: number;
-  // Option id used in the decision question ("n1", "n2", ...).
   readonly optionId: string;
   readonly element: ObservedElement;
 }
@@ -26,7 +22,6 @@ export type NumberedResult =
   | { readonly status: "ready"; readonly candidates: NumberedCandidates }
   | { readonly status: "abstained"; readonly reason: "no_candidates" | "too_many_candidates"; readonly detail: string };
 
-// Numbers visible candidates of the given kinds, in observation order (top-left to bottom-right).
 export function buildNumberedCandidates(
   observation: Observation,
   intent: string,
@@ -85,8 +80,6 @@ export type ResolvedNumber =
   | { readonly status: "grounded"; readonly element: ObservedElement; readonly number: number }
   | { readonly status: "abstained"; readonly reason: "no_match" | "insufficient_evidence" | "invalid_answer" };
 
-// Maps the selected option back to the element it was drawn on.
-// `probability` and `threshold` apply only in threshold mode: below the threshold, abstain.
 export function resolveNumberedChoice(
   candidates: NumberedCandidates,
   selected: string,
@@ -105,7 +98,6 @@ export function resolveNumberedChoice(
   if (selected === INSUFFICIENT_EVIDENCE) return { status: "abstained", reason: "insufficient_evidence" };
   const entry = candidates.entries.find((candidate) => candidate.optionId === selected);
   if (entry === undefined) return { status: "abstained", reason: "invalid_answer" };
-  // Same guard as the text path: an indistinguishable twin means the target is ambiguous.
   if (duplicateOf(entry.element, candidates.entries.map((e) => e.element)) !== null) {
     return { status: "abstained", reason: "invalid_answer" };
   }

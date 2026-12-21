@@ -6,7 +6,6 @@ import { RfbReader } from "../../../src/adapters/outbound/vnc/rfb-reader.ts";
 import type { ByteTransport } from "../../../src/adapters/outbound/vnc/rfb-transport.ts";
 import { DesktopError } from "../../../src/domain/desktop/errors.ts";
 
-// In-memory RFB 3.8 server speaking VNC auth, enough to exercise the client.
 interface UpdateRequest {
   readonly incremental: boolean;
   readonly x: number;
@@ -52,7 +51,7 @@ class FakeRfbServer {
         case "version":
           if (this.pending.length < 12) return;
           this.consume(12);
-          this.emit(Uint8Array.of(1, 2)); // one security type: VNC auth
+          this.emit(Uint8Array.of(1, 2));
           this.stage = "security";
           break;
         case "security": {
@@ -165,7 +164,6 @@ function update(...rects: Uint8Array[]): Uint8Array {
   return concat(Uint8Array.of(0, 0), u16(rects.length), ...rects);
 }
 
-// Pixel n as BGRX bytes, so the expected RGBA is easy to reason about.
 function bgrxPixel(n: number): number[] {
   return [n, n + 10, n + 20, 0];
 }
@@ -233,7 +231,6 @@ describe("RFB connection", () => {
       respond: () => {
         call++;
         if (call === 1) return update(rect(0, 0, WIDTH, HEIGHT, 0, bgrxBytes(FRAME)));
-        // Shift rows 1-2 up into rows 0-1 (overlapping copy), then paint row 2 fresh.
         const newRow = [100, 101, 102, 103];
         return update(
           rect(0, 0, WIDTH, 2, 1, concat(u16(0), u16(1))),
@@ -323,7 +320,6 @@ describe("RFB refresh coverage", () => {
       serverPassword: "secret",
       width: WIDTH,
       height: HEIGHT,
-      // Rows 0-1 painted twice: 16 pixels of updates, but row 2 is never written.
       respond: () => {
         const top = bgrxBytes(FRAME.slice(0, WIDTH * 2));
         return update(rect(0, 0, WIDTH, 2, 0, top), rect(0, 0, WIDTH, 2, 0, top));
@@ -445,21 +441,16 @@ describe("RFB Hextile", () => {
     return [bgrx[2]!, bgrx[1]!, bgrx[0]!];
   }
 
-  // Tiles of a 20x18 rect in wire order: 16x16, 4x16, 16x2, 4x2.
   test("decodes background, coloured sub-rectangles, raw tiles and background reuse", async () => {
     const payload = concat(
-      // Tile (0,0) 16x16: background BLUE, one coloured RED sub-rectangle at (1,1) 2x2.
       Uint8Array.of(BG_SPECIFIED | ANY_SUBRECTS | SUBRECTS_COLOURED),
       Uint8Array.from(BLUE),
       Uint8Array.of(1),
       Uint8Array.from(RED),
       Uint8Array.of(0x11, 0x11),
-      // Tile (16,0) 4x16: no flags, so the BLUE background carries over.
       Uint8Array.of(0),
-      // Tile (0,16) 16x2: raw tile, all GREEN.
       Uint8Array.of(TILE_RAW),
       Uint8Array.from(Array.from({ length: 32 }).flatMap(() => GREEN)),
-      // Tile (16,16) 4x2: WHITE background, uncoloured sub-rectangle at (0,0) 2x1 in fg RED.
       Uint8Array.of(BG_SPECIFIED | FG_SPECIFIED | ANY_SUBRECTS),
       Uint8Array.from(WHITE),
       Uint8Array.from(RED),
@@ -486,12 +477,10 @@ describe("RFB Hextile", () => {
 
   test("rejects a sub-rectangle that extends past its tile", async () => {
     const payload = concat(
-      // Tiles (0,0), (16,0), (0,16) carry no subrectangles: background BLUE set once, then reused.
       Uint8Array.of(BG_SPECIFIED),
       Uint8Array.from(BLUE),
       Uint8Array.of(0),
       Uint8Array.of(0),
-      // Tile (16,16) is 4x2. Its sub-rectangle starts at x=1 and is 4 wide: it overflows the tile.
       Uint8Array.of(ANY_SUBRECTS),
       Uint8Array.of(1),
       Uint8Array.of(0x10, 0x30),

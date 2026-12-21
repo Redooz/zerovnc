@@ -5,14 +5,8 @@ import { RfbFramebuffer } from "./rfb-framebuffer.ts";
 import type { RfbReader } from "./rfb-reader.ts";
 import type { ByteTransport } from "./rfb-transport.ts";
 
-// RFB 3.8 client. Supports VNC and None security. Encodings: Hextile, CopyRect, Raw.
-// Refreshes are full-screen requests, so each capture reflects the whole screen.
-
 const ENCODING_RAW = 0;
 const ENCODING_COPYRECT = 1;
-// Advertised by default. Raw is the default because the practice desktop's Hextile
-// updates lagged input by 1.0-4.6 s (Raw: 0.26-0.89 s), which breaks the 1 s repaint
-// rule. Hextile stays available through the `encodings` option for measurement.
 export const DEFAULT_ENCODINGS: readonly number[] = [ENCODING_RAW, ENCODING_COPYRECT];
 const SECURITY_NONE = 1;
 const SECURITY_VNC = 2;
@@ -27,7 +21,6 @@ const SERVER_BELL = 2;
 const SERVER_CUT_TEXT = 3;
 const MAX_REASON_BYTES = 4096;
 
-// 32 bpp, depth 24, little-endian true colour, 8-bit channels: pixels are B, G, R, pad.
 const PIXEL_FORMAT = Uint8Array.of(32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0);
 
 const encoder = new TextEncoder();
@@ -38,7 +31,6 @@ export interface EstablishOptions {
   readonly reader: RfbReader;
   readonly password: string;
   readonly signal: AbortSignal;
-  // Encodings to advertise, in preference order. Defaults to DEFAULT_ENCODINGS.
   readonly encodings?: readonly number[];
 }
 
@@ -52,12 +44,10 @@ export class RfbConnection {
     readonly framebuffer: RfbFramebuffer,
   ) {}
 
-  // Total bytes received from the desktop since connecting (for measurement).
   get bytesReceived(): number {
     return this.reader.receivedBytes;
   }
 
-  // Number of FramebufferUpdate messages applied so far.
   get frameRevision(): number {
     return this.revision;
   }
@@ -92,7 +82,7 @@ export class RfbConnection {
       throw new DesktopError("authentication_failed", await readReason(reader, signal));
     }
 
-    transport.send(Uint8Array.of(1)); // ClientInit: shared
+    transport.send(Uint8Array.of(1));
     const init = await reader.take(24, signal);
     const initView = view(init);
     const framebuffer = new RfbFramebuffer(initView.getUint16(0), initView.getUint16(2));
@@ -107,8 +97,6 @@ export class RfbConnection {
     return new RfbConnection(transport, reader, framebuffer);
   }
 
-  // Requests the full screen and waits until every pixel has been written by this
-  // refresh's replies. Overlapping rectangles count once; partial coverage keeps waiting.
   async refresh(signal: AbortSignal): Promise<void> {
     this.assertOpen();
     if (signal.aborted) throw abortError(signal);
@@ -121,7 +109,6 @@ export class RfbConnection {
     }
   }
 
-  // Sends a PointerEvent. `buttons` is the RFB button mask (bit 0 left, 1 middle, 2 right, 3 up, 4 down).
   pointer(buttons: number, x: number, y: number): void {
     this.assertOpen();
     const { width, height } = this.framebuffer;
@@ -134,7 +121,6 @@ export class RfbConnection {
     this.transport.send(pointerEventMessage(buttons, x, y));
   }
 
-  // Sends a KeyEvent with an X11 keysym.
   key(down: boolean, keysym: number): void {
     this.assertOpen();
     if (!Number.isInteger(keysym) || keysym < 0 || keysym > 0xffffffff) {
@@ -153,7 +139,6 @@ export class RfbConnection {
     if (this.closed) throw new DesktopError("disconnected", "desktop connection already closed");
   }
 
-  // Reads one server message, recording any pixels it writes in `coverage`.
   private async readServerMessage(signal: AbortSignal, coverage: FrameCoverage): Promise<void> {
     const type = (await this.reader.take(1, signal))[0]!;
     switch (type) {
@@ -189,7 +174,6 @@ export class RfbConnection {
       const w = rect.getUint16(4);
       const h = rect.getUint16(6);
       const encoding = rect.getInt32(8);
-      // Bounds are checked before any payload is read, so a bad rectangle cannot consume the stream.
       if (encoding === ENCODING_HEXTILE) {
         this.framebuffer.assertRect(x, y, w, h);
         await decodeHextile(this.reader, this.framebuffer, { x, y, w, h }, signal);
@@ -211,7 +195,6 @@ export class RfbConnection {
   }
 }
 
-// Tracks which pixels a refresh has written, so overlapping rectangles count once.
 class FrameCoverage {
   private readonly seen: Uint8Array;
   private written = 0;

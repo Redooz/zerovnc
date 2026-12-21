@@ -6,12 +6,10 @@ import type { AgentClient, RequestBudget } from "../ports.ts";
 const TaskAcceptedSchema = z.object({ task_id: z.string().min(1) });
 const TaskStatusSchema = z.object({ estado: z.string(), resumen: z.string() });
 
-// Talks to the agent under test through the public API only.
 export class HttpAgentClient implements AgentClient {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
-    // Every request is bounded so a stalled agent cannot hold the runner past its deadline.
     private readonly requestTimeoutMs: number = 10_000,
   ) {}
 
@@ -47,7 +45,6 @@ export class HttpAgentClient implements AgentClient {
     return parsed.data;
   }
 
-  // The smaller of the fixed request timeout and the caller's remaining budget.
   private limit(budget: RequestBudget | undefined): number {
     const remaining = budget?.timeoutMs ?? Number.POSITIVE_INFINITY;
     if (remaining <= 0) {

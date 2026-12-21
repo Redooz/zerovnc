@@ -1,6 +1,3 @@
-// Compares desktop encodings on the practice desktop: bun run bench:desktop [rounds]
-// Read-only: it captures frames and never sends input. Reads EVAL_DESKTOP_URL and
-// EVAL_DESKTOP_PASSWORD from the environment (Bun loads .env). Prints no secrets.
 import { RfbConnection } from "../adapters/outbound/vnc/rfb-connection.ts";
 import { RfbReader } from "../adapters/outbound/vnc/rfb-reader.ts";
 import { openWebSocketTransport } from "../adapters/outbound/vnc/rfb-transport.ts";

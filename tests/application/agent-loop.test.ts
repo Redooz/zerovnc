@@ -102,7 +102,6 @@ describe("the only path to terminada is current verification", () => {
   test("input after a passing verification voids it: the task does not complete", async () => {
     const r = await run(
       async (_input, cycle) => {
-        // Verified, then an action in the same cycle: the evidence is now stale.
         if (cycle === 1) return [{ name: "set_plan", args: VERIFY_CONDITIONS }, { name: "verify_result", args: {} }, { name: "click_control", args: { control: "Guardar" } }];
         return [{ name: "report_blocker", args: { reason: "no se comprobó el cambio" } }];
       },
@@ -169,7 +168,6 @@ describe("execution cycle and replanning", () => {
       async (_input, cycle) => (cycle === 1 ? [{ name: "observe_screen", args: {} }, { name: "press_key", args: { key: "Tab" } }] : [{ name: "report_blocker", args: { reason: "fin" } }]),
     );
     expect(r.outcome.kind).toBe("finished");
-    // The loop re-observed before cycle 2: the capture happened after the Tab input.
     const log = r.desk.log;
     const tab = log.indexOf("key:down:65289");
     expect(log.slice(tab).includes("capture")).toBe(true);
@@ -195,7 +193,6 @@ describe("execution cycle and replanning", () => {
 
 describe("recovery after a failed verification", () => {
   test("a partial verdict is followed by steering, a revised plan, and a passing verification", async () => {
-    // The first verdict is partial (the unverifiable condition); after the revision it is supported.
     let level = "partial";
     const r = await run(
       async (_input, cycle) => {
@@ -259,8 +256,6 @@ describe("the loop verifies when the planner stops", () => {
     if (r.outcome.kind !== "finished") return;
     expect(r.outcome.status).toBe("fallida");
     expect(r.outcome.summary).toContain("La lista filtrada se muestra (partial)");
-    // Cycle 1 recorded the plan, cycles 2 and 3 were idle. Nothing changed after the first
-    // automatic check, so it ran once.
     expect(r.planner.cycles).toBe(3);
     expect(r.traces.filter((t) => t.kind === "verification")).toHaveLength(1);
     expect(r.traces.map((t) => t.kind)).toContain("stalled");

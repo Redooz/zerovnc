@@ -17,11 +17,8 @@ const BASE = "http://agent.test";
 const silentLogger: Logger = { info() {}, error() {} };
 const clock: Clock = { now: () => new Date("2026-10-10T12:00:00.000Z") };
 
-// Stub desktop: connects instantly and returns a blank screen, so HTTP tests never
-// open network connections or write artifacts to disk.
 const stubs = {
   models: stubModels(),
-  // Ends every task with a blocker: no model calls, no input beyond one observation.
   planner: new ScriptedPlanner(async () => [{ name: "report_blocker", args: { reason: "prueba" } }]),
   desktopSessions: {
     async connect() {
@@ -183,7 +180,6 @@ describe("shutdown and restart", () => {
     await app.shutdown();
     const response = await post(app, validBody);
     expect(response.status).toBe(503);
-    // Restore a live app for afterEach's shutdown to be a no-op.
     app = createApp(config(), { logger: silentLogger, clock, ...stubs });
   });
 
@@ -191,7 +187,6 @@ describe("shutdown and restart", () => {
     dir = mkdtempSync(join(tmpdir(), "zerovnc-restart-"));
     const path = join(dir, "agent.sqlite");
 
-    // First process: create a task that stays en_curso (no worker finished it).
     const first = createApp(config({ databasePath: path }), { logger: silentLogger, clock, ...stubs });
     const { createTask } = await import("../../src/domain/tasks/task.ts");
     const { SqliteTaskRepository } = await import("../../src/adapters/outbound/sqlite/sqlite-task-repository.ts");
@@ -199,9 +194,8 @@ describe("shutdown and restart", () => {
     await repo.save(createTask({ id: "running", instruction: "x", now: clock.now(), timeoutMs: 300_000 }));
     const { finishTask } = await import("../../src/domain/tasks/task.ts");
     await repo.save(finishTask(createTask({ id: "done", instruction: "x", now: clock.now(), timeoutMs: 1 }), "terminada", "ya estaba", clock.now()));
-    await first.shutdown(); // simulates the process going away
+    await first.shutdown();
 
-    // Second process: startup recovery.
     const second = createApp(config({ databasePath: path }), { logger: silentLogger, clock, ...stubs });
     expect(await second.recoverInterruptedTasks()).toBe(1);
     const running = await call(second, "/tasks/running");
@@ -209,6 +203,6 @@ describe("shutdown and restart", () => {
     const done = await call(second, "/tasks/done");
     expect(await done.json()).toEqual({ estado: "terminada", resumen: "ya estaba" });
     await second.shutdown();
-    app = createApp(config(), { logger: silentLogger, clock, ...stubs }); // keep afterEach valid
+    app = createApp(config(), { logger: silentLogger, clock, ...stubs });
   });
 });

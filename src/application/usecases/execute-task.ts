@@ -28,21 +28,16 @@ export const EXPIRED_QUEUE_SUMMARY =
   "La tarea venció esperando el escritorio; no se envió ninguna acción al escritorio.";
 export { DEADLINE_SUMMARY } from "../agent/agent-loop.ts";
 
-// Notes offered to one task: a safety bound on prompt size.
 export const MAX_NOTES_PER_TASK = 5;
 
-// Longest wait for trace writes before a terminal status is published.
 export const TRACE_FLUSH_BEFORE_STATUS_MS = 2_000;
 
-// Model routes and planner used by every task. Per-task pieces (frame cache, perception and
-// grounding instances, tool set) are built inside ExecuteTask, so nothing is shared between tasks.
 export interface AgentRuntime {
   readonly planner: AgentPlanner;
   readonly perception: Omit<PerceiveScreenDeps, "cache" | "observe">;
   readonly perceptionCacheVersion: string;
   readonly grounding: Omit<GroundingDeps, "observe">;
   readonly frameCache: { readonly maxEntries: number; readonly ttlMs: number };
-  // Learned procedures. Absent means no learning; `learning` decides whether notes are read and written.
   readonly knowledge?: KnowledgeRepository;
   readonly learning?: boolean;
 }
@@ -67,16 +62,10 @@ export interface ExecuteTaskDeps {
 interface TaskOutcome {
   readonly status: TerminalStatus;
   readonly summary: string;
-  // Present when the task was verified and learning is on: a reusable procedure to store.
   readonly note?: { readonly steps: readonly string[]; readonly screenKey: string };
 }
 
-// Runs one task: acquires the desktop lease, runs the observe-plan-act-verify loop, releases the
-// desktop, then publishes the terminal status. Only this use case sets the status.
-// Ordering guarantee: the desktop is released, the session closed, and the frame cache cleared
-// before the terminal status is stored.
 export class ExecuteTask {
-  // Span of each running task's task_started event, used as the parent of desktop events.
   private readonly taskSpans = new Map<TaskId, string>();
 
   constructor(private readonly deps: ExecuteTaskDeps) {}
@@ -148,7 +137,6 @@ export class ExecuteTask {
           parentSpanId: this.taskSpans.get(task.id) ?? null,
         },
       });
-      // One frame cache per task, cleared when the task ends.
       frameCache = new PerceptionFrameCache({ ...this.deps.agent.frameCache, clock: this.deps.clock });
       const toolDeps = this.toolDeps(task, executor, frameCache, lease.signal);
       const tools = createTaskToolSet(toolDeps, {
@@ -212,8 +200,6 @@ export class ExecuteTask {
     }
   }
 
-  // Per-task perception and grounding. Model calls observe the lease signal, so they stop at the
-  // task deadline or on cancellation, not only at the component timeouts.
   private toolDeps(task: Task, executor: DesktopExecutor, frameCache: PerceptionFrameCache, signal: AbortSignal): DesktopToolDeps & { state: TaskRunState } {
     const { agent } = this.deps;
     const observe = (event: ModelCallEvent): void => this.traceModelCall(task.id, event);
@@ -236,8 +222,6 @@ export class ExecuteTask {
     };
   }
 
-  // Notes a verified procedure for later tasks on the same app. Learning must never fail a task:
-  // a read or write error is logged and ignored.
   private async remember(taskId: TaskId, desktopUrl: string, outcome: TaskOutcome): Promise<void> {
     const repository = this.deps.agent.knowledge;
     if (repository === undefined || this.deps.agent.learning !== true || outcome.note === undefined) return;
@@ -249,7 +233,6 @@ export class ExecuteTask {
     }
   }
 
-  // Notes for this app, read once per task. Empty when learning is off.
   private async learnedNotes(_taskId: TaskId, desktopUrl: string): Promise<readonly KnowledgeNote[]> {
     const repository = this.deps.agent.knowledge;
     if (repository === undefined || this.deps.agent.learning !== true) return [];
@@ -278,8 +261,6 @@ export class ExecuteTask {
     });
   }
 
-  // Returns the summary when the lease was aborted by the deadline or by cancellation.
-  // Called only after the signal aborted, so it always returns a summary.
   private summaryAfterAbort(taskId: TaskId, signal: AbortSignal): string {
     const reason = signal.reason;
     if (reason instanceof DesktopError && reason.kind === "timeout") {
@@ -301,8 +282,6 @@ export class ExecuteTask {
         await this.deps.repository.save(finishTask(task, "fallida", INTERNAL_ERROR_SUMMARY, this.deps.clock.now()));
       }
     } catch {
-      // The original error is rethrown by the caller; the startup recovery
-      // pass will mark the task fallida if this write also failed.
     }
   }
 }

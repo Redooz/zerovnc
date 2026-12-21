@@ -4,9 +4,6 @@ import { GetTask } from "../usecases/get-task.ts";
 import { SubmitTask } from "../usecases/submit-task.ts";
 import { TaskNotFoundError } from "../usecases/errors.ts";
 
-// Handlers translate inbound commands and queries into use case calls and map
-// domain results into outbound-neutral DTOs.
-
 export interface SubmitTaskCommand {
   readonly tarea: string;
   readonly escritorio: DesktopAccess;

@@ -1,5 +1,3 @@
-// Evaluator-owned fixture loader. Practice files contain expected results that
-// must never reach the agent. Only `toAgentSubmission` output is sent to it.
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -30,7 +28,6 @@ export type PracticeFixture = z.infer<typeof PracticeFixtureSchema>;
 
 export interface LoadedFixture {
   readonly fixture: PracticeFixture;
-  // The exact JSON file content, used when calling the desktop checker.
   readonly raw: unknown;
   readonly file: string;
 }
@@ -57,8 +54,6 @@ export interface AgentSubmission {
   readonly escritorio: { readonly url: string; readonly password: string };
 }
 
-// The only data the agent receives from a fixture: the literal instruction and
-// the desktop access for this run.
 export function toAgentSubmission(
   fixture: PracticeFixture,
   desktop: { readonly url: string; readonly password: string },

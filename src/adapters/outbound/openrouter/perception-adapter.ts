@@ -6,15 +6,9 @@ import { OpenRouterClient } from "./openrouter-client.ts";
 import { loadPromptFile, type PromptFile } from "./prompt-file.ts";
 import { mapPerceptionReply } from "./perception-mapper.ts";
 
-// Current perception prompt file. Bump the file name and its version line together; the
-// version is recorded in traces and keys the benchmark's perception cache.
 export const PERCEPTION_PROMPT_FILE = "perception.v5.md";
-// Large tables can produce long replies; a reply that still hits this limit is rejected
-// as truncated rather than parsed from a cut-off string.
 export const PERCEPTION_MAX_TOKENS = 8_000;
 
-// Perception through one OpenRouter vision model. The model identifier is supplied
-// by configuration; this class has no default.
 export class OpenRouterPerceptionModel implements ModelRoute<PerceptionRequest, PerceptionOutput> {
   private readonly prompt: PromptFile;
 
@@ -22,8 +16,6 @@ export class OpenRouterPerceptionModel implements ModelRoute<PerceptionRequest, 
     private readonly client: OpenRouterClient,
     readonly model: string,
     prompt: PromptFile = loadPromptFile(PERCEPTION_PROMPT_FILE),
-    // Place a provider cache breakpoint after the stable instructions. Only for routes
-    // that support explicit breakpoints (verified live for Anthropic Haiku); never assumed.
     private readonly cacheBreakpoint: boolean = false,
   ) {
     this.prompt = prompt;
@@ -40,8 +32,6 @@ export class OpenRouterPerceptionModel implements ModelRoute<PerceptionRequest, 
       timeoutMs: request.timeoutMs,
       maxTokens: PERCEPTION_MAX_TOKENS,
       messages: [
-        // The system prompt is the stable prefix; the breakpoint goes after it, before the
-        // screenshot and observation id, which change on every call.
         {
           role: "system",
           content: this.cacheBreakpoint

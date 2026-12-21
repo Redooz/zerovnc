@@ -1,11 +1,8 @@
-// Immutable snapshot of the desktop screen at one moment. Pixels are RGBA,
-// row-major, copied on creation so later framebuffer updates cannot change it.
 export interface Screenshot {
   readonly observationId: string;
   readonly capturedAt: Date;
   readonly width: number;
   readonly height: number;
-  // Number of framebuffer updates applied before this snapshot was taken.
   readonly frameRevision: number;
   readonly rgba: Uint8Array;
 }

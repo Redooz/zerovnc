@@ -1,7 +1,3 @@
-// Planner adapter on Pi (@earendil-works/pi-agent-core). Each planning cycle runs one Pi Agent
-// over the application transcript, executes the planner's tool calls through the application
-// ToolSet (sequentially), and returns the new transcript entries. It holds no task state: the
-// transcript and all decisions stay in the application.
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentPlanner, PlanCycleInput, PlanCycleResult, CycleStop } from "../../../application/ports/agent-planner.ts";
@@ -14,12 +10,7 @@ import { fromPiMessages, PI_API, PI_PROVIDER, toPiMessages } from "./pi-transcri
 import { toPiTools } from "./pi-tool-mapper.ts";
 import { readFileSync } from "node:fs";
 
-// Planner prompt, versioned like the other prompts. Its version is recorded in each cycle's trace.
 export const PLANNER_PROMPT_FILE = "planner.v3.md";
-// A planner reply is a tool call or a short summary, and tool arguments can be long. A live run
-// showed that an 800-token cap truncated replies mid tool call, which surfaced as a malformed reply
-// and failed the task, so the cap is generous again. Idle turns are bounded by the loop's stall stop
-// instead of by a token limit.
 export const PLANNER_MAX_TOKENS = 2_000;
 
 export function loadPlannerPrompt(): PromptFile {
@@ -40,7 +31,6 @@ export class PiAgentPlanner implements AgentPlanner {
 
   async runCycle(input: PlanCycleInput): Promise<PlanCycleResult> {
     const { options } = this;
-    // Never start a model request on a lease that has already ended.
     if (input.signal.aborted) {
       return { appended: [], text: "", stop: "aborted", failure: null, promptVersion: options.prompt.version, toolCalls: 0 };
     }
@@ -64,7 +54,6 @@ export class PiAgentPlanner implements AgentPlanner {
         messages: toPiMessages(input.entries as TranscriptEntry[], options.primaryModel, now) as AgentMessage[],
       },
       toolExecution: "sequential",
-      // A tool that acted ends the cycle, so the loop observes before the next decision.
       finishTurn: () => (input.tools.shouldEndCycle() ? { action: "end" } : undefined),
     });
 
@@ -108,7 +97,6 @@ function lastText(entries: readonly TranscriptEntry[]): string {
   return "";
 }
 
-// Pi needs a model description; the request itself goes to the OpenRouter model id.
 function piModel(id: string): Model<string> {
   return {
     id,

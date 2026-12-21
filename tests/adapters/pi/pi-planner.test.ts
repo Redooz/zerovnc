@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { normalizeContext, type Tool } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
 import { PiAgentPlanner, loadPlannerPrompt, PLANNER_MAX_TOKENS } from "../../../src/adapters/outbound/pi/pi-agent-planner.ts";
 import { toWireMessages, toWireTools } from "../../../src/adapters/outbound/pi/openrouter-stream.ts";
 import { toPiTools } from "../../../src/adapters/outbound/pi/pi-tool-mapper.ts";
@@ -117,13 +116,11 @@ describe("PiAgentPlanner", () => {
     expect(result.appended.map((e) => e.kind)).toEqual(["assistant", "tool_result", "assistant"]);
     expect(result.appended[1]).toMatchObject({ kind: "tool_result", toolName: "set_plan", status: "ok", toolCallId: "call_1" });
 
-    // The model saw the system prompt, the tool declarations, and the state snapshot.
     expect(calls).toHaveLength(2);
     const first = calls[0]!;
     expect(first.messages[0]).toEqual({ role: "system", content: "SISTEMA DE PRUEBA" });
     expect(first.tools.map((t) => t.function.name)).toContain("set_plan");
     expect(first.tools.find((t) => t.function.name === "set_plan")!.function.parameters).toMatchObject({ type: "object" });
-    // The second request carries the tool result back with its call id.
     const second = calls[1]!;
     expect(second.messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "call_1" });
 
@@ -140,7 +137,6 @@ describe("PiAgentPlanner", () => {
     const result = await planner.runCycle(cycleInput(tools, new AbortController(), []));
     expect(result.stop).toBe("action_taken");
     expect(calls).toHaveLength(1);
-    // Without a fresh observation the key is refused; the refusal is what the next cycle sees.
     expect(result.appended.at(-1)).toMatchObject({ kind: "tool_result", status: "refused" });
   });
 
@@ -206,7 +202,6 @@ describe("PiAgentPlanner", () => {
   test("the planner prompt file is versioned", () => {
     const prompt = loadPlannerPrompt();
     expect(prompt.version).toBe("planner.v3");
-    // A live run truncated replies at an 800-token cap, which surfaced as a malformed reply.
     expect(PLANNER_MAX_TOKENS).toBe(2_000);
     expect(prompt.text).toContain("verify_result");
     expect(prompt.text).toContain("revise the plan with set_plan");
@@ -233,14 +228,18 @@ describe("Pi mapping", () => {
     const piTools = toPiTools(tools);
     const press = piTools.find((t) => t.name === "press_key")!;
     expect(press.executionMode).toBe("sequential");
-    const result = await press.execute("call-x", { key: "Tab" } as never, new AbortController().signal);
+    const result = await press.execute("call-x", { key: "Tab" }, new AbortController().signal);
     expect(result.isError).toBe(true);
     expect(result.content[0]).toMatchObject({ type: "text" });
     expect(result.details).toEqual({ status: "refused" });
   });
 
   test("the OpenRouter wire format maps system, user, assistant tool calls, and tool results", () => {
-    const tool: Tool = { name: "set_plan", description: "Plan", parameters: Type.Object({ goal: Type.String() }) };
+    const tool: Tool = {
+      name: "set_plan",
+      description: "Plan",
+      parameters: { type: "object", properties: { goal: { type: "string" } }, required: ["goal"] },
+    };
     const context = normalizeContext({
       systemPrompt: "SYS",
       messages: [

@@ -9,13 +9,10 @@ import { keysymsForChord, keysymsForText } from "./keysyms.ts";
 import type { TaskId } from "../../domain/tasks/task.ts";
 import type { TraceRecorder } from "../trace/trace-recorder.ts";
 
-// Timing rules observed on the target desktop: clicks held under 100 ms are ignored,
-// and the screen can take up to one second to repaint.
 export const CLICK_HOLD_MS = 120;
 export const REPAINT_WINDOW_MS = 1_000;
 export const KEY_GAP_MS = 20;
 export const ARTIFACT_TIMEOUT_MS = 5_000;
-// Budget for releasing held inputs after cancellation.
 export const RELEASE_BUDGET_MS = 1_000;
 const MAX_WAIT_MS = 10_000;
 const MAX_SCROLL_STEPS = 20;
@@ -28,7 +25,6 @@ export interface ExecutorTiming {
   readonly clickHoldMs: number;
   readonly repaintMs: number;
   readonly keyGapMs: number;
-  // Upper bound on storing one screenshot artifact; a missed artifact is recorded in the trace.
   readonly artifactTimeoutMs?: number;
 }
 
@@ -46,28 +42,20 @@ export interface ExecutorOptions {
   readonly clock: Clock;
   readonly ids: IdGenerator;
   readonly screen: { readonly width: number; readonly height: number };
-  // Lease signal: aborts at the task deadline or on cancellation.
   readonly signal: AbortSignal;
-  // Task deadline. Held-input release may not run past it.
   readonly deadlineAt?: Date;
-  // Injected for tests; defaults to the system clock.
   readonly now?: () => number;
   readonly timing?: ExecutorTiming;
-  // Optional tracing. Without it the executor records nothing.
   readonly trace?: {
     readonly taskId: TaskId;
     readonly recorder: TraceRecorder;
     readonly artifacts?: ArtifactStore;
-    // Span of the enclosing task event; desktop events are recorded as its children.
     readonly parentSpanId?: string | null;
   };
 }
 
 type Held = { readonly kind: "key"; readonly keysym: number } | { readonly kind: "button"; readonly x: number; readonly y: number };
 
-// Executes short action batches on one desktop. Callers must hold the desktop lease.
-// Actions refer to the observation they were planned from; an action whose
-// observation is no longer the latest is rejected. Input never retries automatically.
 export class DesktopExecutor {
   private latest: Screenshot | null = null;
   private pointer: { x: number; y: number };
@@ -85,7 +73,6 @@ export class DesktopExecutor {
     return this.latest;
   }
 
-  // Captures an observation. Waits for the repaint window first if input happened since the last capture.
   async observe(): Promise<Screenshot> {
     return this.exclusive(async () => {
       if (this.inputSinceCapture) await this.sleep(this.timing.repaintMs);
@@ -93,14 +80,10 @@ export class DesktopExecutor {
     });
   }
 
-  // Runs a batch in order. The first non-executed action ends the batch; the rest
-  // are reported as discarded. Held inputs are released before returning, unless
-  // the task deadline has passed.
   async run(batch: readonly Action[]): Promise<ActionResult[]> {
     return this.exclusive(() => this.runBatch(batch));
   }
 
-  // Batches and observations run one at a time, so their inputs never interleave.
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.queue.then(operation, operation);
     this.queue = run.catch(() => undefined);
@@ -179,7 +162,7 @@ export class DesktopExecutor {
   }
 
   private async selectAllAndType(text: string): Promise<ActionResult> {
-    await this.pressChordKeys([0xffe3, 0x61]); // Control + a
+    await this.pressChordKeys([0xffe3, 0x61]);
     await this.typeKeysyms(keysymsForText(text));
     return { kind: "select_all_and_type", status: "executed" };
   }
@@ -212,7 +195,6 @@ export class DesktopExecutor {
     return { kind: "wait", status: "executed" };
   }
 
-  // Waits for repaint after input, then captures a new observation.
   private async screenshot(): Promise<ActionResult> {
     if (this.inputSinceCapture) await this.sleep(this.timing.repaintMs);
     const shot = await this.capture();
@@ -239,7 +221,6 @@ export class DesktopExecutor {
           this.timing.artifactTimeoutMs ?? ARTIFACT_TIMEOUT_MS,
         );
       } catch {
-        // The observation is still valid without its screenshot file; record that it is missing.
         this.emit("error", { reason: "screenshot artifact not stored", observation_id: shot.observationId });
       }
     }
@@ -272,7 +253,6 @@ export class DesktopExecutor {
     this.removeHeld((held) => held.kind === "button");
   }
 
-  // Presses keys in order, then releases them in reverse order.
   private async pressChordKeys(keysyms: readonly number[]): Promise<void> {
     for (const keysym of keysyms) {
       await this.send(() => this.options.session.key({ signal: this.options.signal, down: true, keysym }));
@@ -292,7 +272,6 @@ export class DesktopExecutor {
     }
   }
 
-  // Each input is checked against the lease before it is sent.
   private async send(operation: () => Promise<void>): Promise<void> {
     if (this.options.signal.aborted) throw abortError(this.options.signal);
     await operation();
@@ -315,8 +294,6 @@ export class DesktopExecutor {
     });
   }
 
-  // Releases anything still held. Skipped after the task deadline, when there is
-  // no budget left to send input.
   private async releaseHeld(): Promise<void> {
     if (this.held.length === 0) return;
     const reason = this.options.signal.reason;
@@ -325,8 +302,6 @@ export class DesktopExecutor {
       this.held.length = 0;
       return;
     }
-    // Releases ignore the lease signal (it may be aborted by cancellation) but get a short
-    // budget, capped by the task deadline so cleanup never sends input past it.
     const budget = this.releaseBudgetMs();
     if (budget <= 0) {
       this.held.length = 0;
@@ -341,7 +316,6 @@ export class DesktopExecutor {
           await this.options.session.pointer({ signal, buttons: 0, x: held.x, y: held.y });
         }
       } catch {
-        // The session is already closed or the budget is spent; nothing more can be released.
         break;
       }
     }
@@ -373,7 +347,6 @@ export class DesktopExecutor {
   }
 }
 
-// Rejects if the operation does not settle within `ms`. The underlying work is not cancelled.
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {

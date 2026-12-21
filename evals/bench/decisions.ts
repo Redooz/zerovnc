@@ -1,17 +1,3 @@
-// Phase 3 step 3.6: JEV vs. Luna benchmark. Read-only: it reads captured
-// screenshots and never opens a desktop session or sends input.
-//   bun run bench:decisions --split development [--freeze]
-//   bun run bench:decisions --split held_out          (uses the frozen development calibration)
-// Configurations, identical screenshots, intents, labels, and perception evidence:
-//   a  perception (Haiku) -> JEV          (text decision over perception candidates)
-//   b  perception (Haiku) -> Luna         (same, Luna)
-//   c  screenshot with numbered boxes -> Luna (image decision)
-// The question offers the candidates plus "none" and "insufficient_evidence" (the intent
-// is in the state, which is what the Decisions API reads). The model's own abstentions
-// stand; on top of them, a probability threshold and a margin are calibrated on
-// development and applied to the chosen candidate. Failed calls are errors, never
-// correct abstentions.
-// Every latency includes the perception call (its original latency when cached).
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -48,14 +34,12 @@ const LEDGER = join(REPORTS, "ledger.json");
 const FROZEN = join(REPORTS, "frozen.json");
 const CASES = join(HERE, "cases.json");
 const PER_CASE_ESTIMATE_USD = 0.005;
-// Baseline runs use the previous perception prompt: BENCH_PERCEPTION_PROMPT=perception.v3.md
 const PERCEPTION_FILE = process.env.BENCH_PERCEPTION_PROMPT ?? PERCEPTION_PROMPT_FILE;
 const MODEL_TIMEOUT_MS = 90_000;
 
 interface BenchCase {
   readonly id: string;
   readonly split: EvalSplit;
-  // Held-out confirmations are numbered: each round runs once, on screens not used before.
   readonly round?: number;
   readonly screenshot: string;
   readonly field: "control" | "field";
@@ -118,7 +102,6 @@ interface CaseRaw {
   readonly caseId: string;
   readonly perceived: boolean;
   readonly elements: number;
-  // What this case actually cost: perception only on a cache miss, plus each decision call.
   readonly spentUsd: number;
   readonly perceptionCached: boolean;
   readonly raws: Record<ConfigName, RawAnswer>;
@@ -167,7 +150,6 @@ async function runCase(bench: BenchCase, runtime: Runtime): Promise<CaseRaw> {
     return { caseId: bench.id, perceived: false, elements: 0, spentUsd: cost, perceptionCached, raws: { a_jev: raw, b_luna: raw, c_luna_image: raw }, traces };
   }
 
-  // Original perception latency and cost, whether or not this run paid for them.
   const perceptionMs = perceived.metadata.latencyMs;
   const perceptionCost = perceived.metadata.costUsd ?? 0;
   const perceptionTokens = (perceived.metadata.promptTokens ?? 0) + (perceived.metadata.completionTokens ?? 0);
@@ -274,7 +256,6 @@ async function runCase(bench: BenchCase, runtime: Runtime): Promise<CaseRaw> {
 
 async function main(): Promise<void> {
   const { split, limit, template, freeze, round } = parseArgs(process.argv.slice(2));
-  // Round 1 keeps its original marker name.
   const markerPath = join(REPORTS, round === 1 ? "held-out-confirmed.json" : `held-out-confirmed-r${round}.json`);
   const config = loadConfig();
   const caseText = await readFile(CASES, "utf8");
@@ -344,7 +325,6 @@ async function main(): Promise<void> {
   for (const name of CONFIG_NAMES) {
     const { threshold, minMargin } = calibration[name]!;
     results[name] = rawsOf(name).map((raw) => applyThreshold(raw, threshold, minMargin));
-    // Score the split that was run: held-out results are never read from the development bucket.
     metrics[name] = computeSplitMetrics(results[name]);
   }
   const summaries = CONFIG_NAMES.map((name) => ({ name, metrics: metrics[name] }));

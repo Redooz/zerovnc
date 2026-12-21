@@ -1,4 +1,3 @@
-// Failure categories for desktop access. Messages never contain credentials.
 export type DesktopErrorKind =
   | "authentication_failed"
   | "connection_failed"
@@ -18,8 +17,6 @@ export class DesktopError extends Error {
   }
 }
 
-// Maps an aborted signal to the matching DesktopError. Timeouts come from
-// AbortSignal.timeout or a task deadline; anything else is a cancellation.
 export function abortError(signal: AbortSignal): DesktopError {
   const reason: unknown = signal.reason;
   if (reason instanceof DesktopError) return reason;

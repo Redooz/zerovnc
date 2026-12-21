@@ -1,5 +1,3 @@
-// Task entity and state transitions. Pure domain code: no I/O, no framework types.
-
 export const TASK_STATUSES = ["en_curso", "terminada", "fallida"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
@@ -75,8 +73,6 @@ export function createTask(input: NewTaskInput): Task {
   };
 }
 
-// Moves an en_curso task to a terminal status. Any transition out of a terminal
-// status is refused, so a finished task can never be reported differently later.
 export function finishTask(
   task: Task,
   outcome: TerminalStatus,

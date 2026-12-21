@@ -1,15 +1,11 @@
 import { abortError, DesktopError } from "../../../domain/desktop/errors.ts";
 import type { RfbReader } from "./rfb-reader.ts";
 
-// Binary byte pipe to the desktop. The RFB connection depends only on this shape,
-// so tests can substitute an in-memory server.
 export interface ByteTransport {
   send(data: Uint8Array): void;
   close(): void;
 }
 
-// Opens a websockify WebSocket (binary subprotocol). Incoming bytes go to the
-// reader. Resolves once the socket is open; rejects on failure or abort.
 export function openWebSocketTransport(url: string, reader: RfbReader, signal: AbortSignal): Promise<ByteTransport> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(abortError(signal));

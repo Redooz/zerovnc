@@ -24,9 +24,6 @@ const clock = { now: () => new Date() };
 const logger = { info() {}, error() {} };
 const SECRET = "clave-escritorio-xyz";
 
-// Scripted desktop. Every connect, input, and close is logged in order.
-// A desk URL containing "refuse" fails to connect; "hang" blocks each capture until
-// the lease is aborted; a gate (see below) holds a capture until the test releases it.
 class ScriptedDesks implements DesktopSessionFactory {
   readonly log: string[] = [];
   readonly gates = new Map<string, Promise<void>>();
@@ -104,7 +101,6 @@ function harness() {
     },
   };
   const models = stubModels();
-  // Default planner ends every task with a blocker: the loop observes once and stops.
   const planner = new ScriptedPlanner(async () => [{ name: "report_blocker", args: { reason: "prueba" } }]);
   const execute = new ExecuteTask({
     repository,
@@ -144,7 +140,6 @@ async function statusOf(h: ReturnType<typeof harness>, id: string) {
   return new SqliteTaskRepository(h.database).findById(id);
 }
 
-// Starts a task that blocks on the desktop until its controller is aborted.
 async function startHolder(h: ReturnType<typeof harness>, url: string) {
   const task = await newTask(h, url, 5_000);
   h.desks.gates.set(url, new Promise(() => {}));

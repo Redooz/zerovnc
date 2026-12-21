@@ -1,7 +1,3 @@
-// Live Phase 3 diagnostic: capture one real screen, perceive it, ask one bounded
-// question, print a timeline and the spend. Read-only on the desktop: it never sends
-// pointer or keyboard input. Usage: bun run diagnose "<intent>"
-// Reads EVAL_DESKTOP_URL / EVAL_DESKTOP_PASSWORD and the model/OpenRouter settings from .env.
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -86,7 +82,6 @@ async function main(): Promise<void> {
   try {
     session = await sessions.connect({ url, password }, signal);
   } catch (error) {
-    // Report the failure kind only; the URL and password are never printed.
     const kind = error instanceof DesktopError ? error.kind : "unknown";
     console.error(`desktop connection failed (${kind}); no model calls were made`);
     process.exit(1);
@@ -96,7 +91,6 @@ async function main(): Promise<void> {
     const observationId = randomUUID();
     const screenshot = await session.capture({ observationId, signal });
     record("capture", `observation ${observationId}, frame revision ${screenshot.frameRevision}`);
-    // Evidence is saved before any model call, so a failed call still leaves the screen behind.
     const runDir = join(process.env.DIAGNOSTIC_DIR ?? "./diagnostics", `${new Date().toISOString().replace(/[:.]/g, "-")}-${observationId.slice(0, 8)}`);
     await mkdir(runDir, { recursive: true });
     await writeFile(join(runDir, "screen.png"), encodeRgbaPng(screenshot.width, screenshot.height, screenshot.rgba));
@@ -132,7 +126,6 @@ async function main(): Promise<void> {
   }
 }
 
-// Writes the readable trace next to the screenshot. Secrets are scrubbed from every string.
 async function saveReport(
   dir: string,
   input: { intent: string; timeline: readonly TimelineEntry[]; observation: unknown; grounding: unknown; scrub: (text: string) => string },

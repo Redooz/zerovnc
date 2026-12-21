@@ -3,7 +3,6 @@ import { compactTranscript, transcriptChars, type TranscriptEntry } from "../../
 
 const INSTRUCTION: TranscriptEntry = { kind: "user", text: "Registra a Ana Torres con teléfono 3157654321.", pinned: true };
 
-// One planning cycle: a state snapshot, the planner's turn with a tool request, and the result.
 function cycle(n: number, stateChars = 1_200, resultChars = 600): TranscriptEntry[] {
   const id = `call-${n}`;
   return [
@@ -13,13 +12,11 @@ function cycle(n: number, stateChars = 1_200, resultChars = 600): TranscriptEntr
   ];
 }
 
-// Invariants that must hold after every compaction.
 function assertWellFormed(entries: readonly TranscriptEntry[]): void {
   const requested = new Set<string>();
   for (const entry of entries) {
     if (entry.kind === "assistant") for (const call of entry.toolCalls) requested.add(call.id);
     if (entry.kind === "tool_result") {
-      // Every result has a request in front of it: no orphan results.
       expect(requested.has(entry.toolCallId)).toBe(true);
     }
   }
@@ -41,9 +38,7 @@ describe("compactTranscript", () => {
 
     expect(report.shortened).toBeGreaterThan(0);
     expect(entries[0]).toEqual(INSTRUCTION);
-    // The newest six entries are byte-for-byte unchanged.
     expect(entries.slice(-6)).toEqual(history.slice(-6));
-    // An old state snapshot is now a short, marked summary.
     const oldState = entries.find((e) => e.kind === "user" && e.text.includes("State 2"));
     expect(oldState?.kind === "user" && oldState.text.startsWith("[earlier state, compacted]")).toBe(true);
     expect(report.afterChars).toBeLessThanOrEqual(budget);
@@ -76,7 +71,6 @@ describe("compactTranscript", () => {
       assertWellFormed(entries);
     }
     expect(maxAfter).toBeLessThanOrEqual(budget);
-    // The most recent cycle is still present in full.
     const last = transcript.find((e) => e.kind === "user" && e.text.startsWith("State 300"));
     expect(last).toBeDefined();
   });

@@ -1,6 +1,5 @@
 import { isFallbackEligible } from "../ports/model-call-error.ts";
 
-// One configured model behind a port. The model identifier comes from configuration.
 export interface ModelRoute<Req, Res> {
   readonly model: string;
   call(request: Req): Promise<Res>;
@@ -8,14 +7,10 @@ export interface ModelRoute<Req, Res> {
 
 export interface RouteOutcome<Res> {
   readonly result: Res;
-  // The model that produced the result, and why the primary was skipped (null if it was not).
   readonly servedBy: string;
   readonly fallbackReason: string | null;
 }
 
-// Calls the primary route; on an eligible failure, calls the fallback once. A
-// cancelled request is never retried, and the fallback is not tried after a
-// cancellation, so the caller's deadline is respected.
 export async function callWithFallback<Req, Res>(
   primary: ModelRoute<Req, Res>,
   fallback: ModelRoute<Req, Res>,

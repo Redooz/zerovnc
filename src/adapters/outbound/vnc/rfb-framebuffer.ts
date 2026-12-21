@@ -1,7 +1,5 @@
 import { DesktopError } from "../../../domain/desktop/errors.ts";
 
-// Full-screen RGBA buffer. The connection sets the server pixel format to 32 bpp
-// little-endian true colour, so incoming pixels are B, G, R, padding in memory.
 export class RfbFramebuffer {
   readonly width: number;
   readonly height: number;
@@ -17,7 +15,6 @@ export class RfbFramebuffer {
     for (let i = 3; i < this.pixels.length; i += 4) this.pixels[i] = 255;
   }
 
-  // bgrx must hold exactly w*h pixels of 4 bytes each.
   putRaw(x: number, y: number, w: number, h: number, bgrx: Uint8Array): void {
     this.assertRect(x, y, w, h);
     for (let row = 0; row < h; row++) {
@@ -32,7 +29,6 @@ export class RfbFramebuffer {
     }
   }
 
-  // Fills a rectangle with one BGRX pixel (4 bytes).
   fill(x: number, y: number, w: number, h: number, bgrx: Uint8Array): void {
     this.assertRect(x, y, w, h);
     const r = bgrx[2]!;
@@ -49,7 +45,6 @@ export class RfbFramebuffer {
     }
   }
 
-  // Copies a rectangle within the framebuffer. Source and destination may overlap.
   copy(dstX: number, dstY: number, w: number, h: number, srcX: number, srcY: number): void {
     this.assertRect(dstX, dstY, w, h);
     this.assertRect(srcX, srcY, w, h);
@@ -65,7 +60,6 @@ export class RfbFramebuffer {
     }
   }
 
-  // Returns a copy of the current RGBA pixels.
   snapshot(): Uint8Array {
     return this.pixels.slice();
   }

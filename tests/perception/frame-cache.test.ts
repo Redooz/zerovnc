@@ -119,7 +119,6 @@ describe("exact-frame perception cache", () => {
     for (const fill of [1, 2, 3]) await perceive.perceive({ taskId: "t", screenshot: shot({ fill }), signal: noAbort() });
     expect(store.size).toBe(2);
     expect(store.stats.evicted).toBe(1);
-    // Frame 1 was evicted (oldest); frame 3 is still cached.
     expect(await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 3 }), signal: noAbort() })).toMatchObject({ cache: "hit" });
     expect(await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 1 }), signal: noAbort() })).toMatchObject({ cache: "miss" });
   });
@@ -128,8 +127,8 @@ describe("exact-frame perception cache", () => {
     const { perceive } = setup({ maxEntries: 2 });
     await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 1 }), signal: noAbort() });
     await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 2 }), signal: noAbort() });
-    await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 1 }), signal: noAbort() }); // touch 1
-    await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 3 }), signal: noAbort() }); // evicts 2
+    await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 1 }), signal: noAbort() });
+    await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 3 }), signal: noAbort() });
     expect(await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 1 }), signal: noAbort() })).toMatchObject({ cache: "hit" });
     expect(await perceive.perceive({ taskId: "t", screenshot: shot({ fill: 2 }), signal: noAbort() })).toMatchObject({ cache: "miss" });
   });

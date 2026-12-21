@@ -1,5 +1,3 @@
-// Shared grading vocabulary. `not_evaluated` is used whenever evidence is
-// missing; it never counts as a pass.
 export type CheckOutcome = "pass" | "fail" | "not_evaluated";
 
 export interface CheckResult {

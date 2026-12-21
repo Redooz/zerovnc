@@ -1,5 +1,3 @@
-// End-to-end through the HTTP API (the evaluator's path): submit a task, the Pi planner calls the
-// desktop tools, verification passes, and the task ends terminada. Model and desktop are doubles.
 import { afterEach, describe, expect, test } from "bun:test";
 import { createApp, type App } from "../../src/bootstrap/server.ts";
 import type { AppConfig } from "../../src/bootstrap/config.ts";
@@ -127,7 +125,6 @@ describe("agent loop through the HTTP API", () => {
     }
     expect(final.estado).toBe("terminada");
     expect(final.resumen).toBe("Cliente registrado. Ninguna respuesta solicitada.");
-    // The planner was offered the desktop tools with their schemas.
     expect(requests[0]!.tools.map((t) => t.function.name)).toEqual(expect.arrayContaining(["observe_screen", "click_control", "verify_result"]));
   });
 });

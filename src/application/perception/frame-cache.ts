@@ -1,8 +1,3 @@
-// Local exact-frame perception cache. Reuses a validated perception draft only when the
-// pixels, dimensions, models, and prompt/schema version are identical. Task-scoped:
-// create one per task and clear it when the task ends. Bounded in size and age. It never
-// replaces a fresh capture or the repaint wait: the screenshot is always taken first, and
-// a hit only saves the model call for that exact frame.
 import { createHash } from "node:crypto";
 import type { Screenshot } from "../../domain/desktop/screenshot.ts";
 import type { Clock } from "../ports/clock.ts";
@@ -10,7 +5,6 @@ import type { PerceptionOutput } from "../ports/perception-model.ts";
 
 export interface FrameCacheOptions {
   readonly maxEntries: number;
-  // Entries older than this are treated as absent. Should not exceed the task limit.
   readonly ttlMs: number;
   readonly clock: Clock;
 }
@@ -40,9 +34,6 @@ export class PerceptionFrameCache {
     if (!(options.ttlMs > 0)) throw new Error("ttlMs must be positive");
   }
 
-  // Identical key means identical evidence: same pixels and size, same model chain, same
-  // prompt/schema version. Observation id, capture time, and frame revision are excluded,
-  // because a hit is rebound to the new frame's identity by the caller.
   static keyFor(screenshot: Screenshot, models: readonly string[], version: string): string {
     return createHash("sha256")
       .update(`${screenshot.width}x${screenshot.height}|${models.join(",")}|${version}|`)
@@ -62,7 +53,6 @@ export class PerceptionFrameCache {
       this.stats.misses += 1;
       return null;
     }
-    // Refresh recency: re-insert so the least recently used entry is first.
     this.entries.delete(key);
     this.entries.set(key, entry);
     this.stats.hits += 1;
@@ -80,7 +70,6 @@ export class PerceptionFrameCache {
     }
   }
 
-  // Call when the task ends.
   clear(): void {
     this.entries.clear();
   }

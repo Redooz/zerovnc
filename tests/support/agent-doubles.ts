@@ -1,5 +1,3 @@
-// Test doubles for the agent loop: scripted perception and decision routes, a scripted planner
-// that drives the tools directly (no Pi), and a ModelRoutes-shaped stub. No network calls.
 import type { ModelRoute } from "../../src/application/models/route.ts";
 import type { DecisionOutput, DecisionRequest } from "../../src/application/ports/decision-model.ts";
 import type { PerceptionOutput, PerceptionRequest } from "../../src/application/ports/perception-model.ts";
@@ -27,7 +25,6 @@ function metadata(model: string): ModelCallMetadata {
   };
 }
 
-// Perception route returning a fixed set of elements for any screenshot.
 export function perceptionRoute(elements: ObservedElement[] = TEST_ELEMENTS): ModelRoute<PerceptionRequest, PerceptionOutput> {
   return {
     model: "test/perception",
@@ -37,7 +34,6 @@ export function perceptionRoute(elements: ObservedElement[] = TEST_ELEMENTS): Mo
   };
 }
 
-// Decision route. `choose` picks the option id for choice questions; `level` answers score questions.
 export function decisionRoute(options: { choose?: (request: DecisionRequest) => string; level?: string | (() => string) } = {}): ModelRoute<DecisionRequest, DecisionOutput> {
   return {
     model: "test/decision",
@@ -72,7 +68,6 @@ export function decisionRoute(options: { choose?: (request: DecisionRequest) => 
   };
 }
 
-// Picks the option whose id is `elementId` (or abstains when it is not offered).
 export function chooseElement(elementId: string): (request: DecisionRequest) => string {
   return (request) => {
     const question = request.question;
@@ -98,11 +93,8 @@ export interface ToolCallSpec {
   readonly args: Record<string, unknown>;
 }
 
-// Scripted planner: runs the tool calls of each cycle through the ToolSet, in order, and records
-// what it was shown. "end" ends the cycle without tools; "error" reports a planner failure.
 export class ScriptedPlanner implements AgentPlanner {
   readonly results: ToolResult[][] = [];
-  // Transcript the planner received in each cycle.
   readonly seen: PlanCycleInput["entries"][] = [];
   private cycle = 0;
 

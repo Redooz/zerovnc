@@ -1,4 +1,3 @@
-// Resolves true if `work` settles within `ms`, false otherwise. Does not cancel `work`.
 export async function settledWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<false>((resolve) => {

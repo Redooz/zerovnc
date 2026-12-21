@@ -33,7 +33,6 @@ describe("provider prompt caching", () => {
     await new OpenRouterPerceptionModel(new OpenRouterClient("k", base), "anthropic/claude-haiku-5.5", prompt, true).call(request);
     const [system, user] = sink.body.messages;
     expect(system.content).toEqual([{ type: "text", text: "Stable instructions.", cache_control: { type: "ephemeral" } }]);
-    // The breakpoint is on the system prefix; the observation id and the image follow it.
     expect(JSON.stringify(user.content)).toContain("obs-xyz");
     expect(JSON.stringify(system)).not.toContain("obs-xyz");
     expect(user.content.some((part: any) => part.type === "image_url")).toBe(true);
