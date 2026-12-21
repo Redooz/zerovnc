@@ -69,7 +69,6 @@ describe("margin calibration", () => {
     const raws = [
       raw({ caseId: "ok1", probability: 0.7, margin: 0.5, inBox: true }),
       raw({ caseId: "ok2", probability: 0.8, margin: 0.6, inBox: true }),
-      // Duplicates: high-ish probability but nearly tied, and a grounding would be wrong to trust.
       raw({ caseId: "dup", expectedGrounded: false, probability: 0.55, margin: 0.05, inBox: false }),
     ];
     const chosen = chooseCalibration(raws);

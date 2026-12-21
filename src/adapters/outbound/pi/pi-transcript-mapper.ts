@@ -1,12 +1,8 @@
-// Maps the application transcript to Pi messages and back. Pure mapping: no business
-// decisions. Only assistant turns and tool results come back from the SDK; instructions and
-// state snapshots are owned by the application.
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage, Usage } from "@earendil-works/pi-ai";
 import type { TranscriptEntry } from "../../../application/agent/transcript.ts";
 import type { ToolStatus } from "../../../application/tools/contract.ts";
 
-// Provider label for messages produced by this adapter. Pi needs one; the real route is the OpenRouter model id.
 export const PI_API = "openrouter-chat";
 export const PI_PROVIDER = "openrouter";
 
@@ -57,7 +53,6 @@ export function toPiMessages(entries: readonly TranscriptEntry[], model: string,
           toolCallId: entry.toolCallId,
           toolName: entry.toolName,
           content: [{ type: "text", text: entry.text }],
-          // The application status (ok, refused, failed) travels in details; isError only marks non-ok.
           details: { status: entry.status },
           isError: entry.status !== "ok",
           timestamp,
@@ -70,8 +65,6 @@ export function toPiMessages(entries: readonly TranscriptEntry[], model: string,
   return out;
 }
 
-// Converts messages produced during a cycle. System messages and user messages are not returned:
-// the application already holds them.
 export function fromPiMessages(messages: readonly AgentMessage[]): TranscriptEntry[] {
   const out: TranscriptEntry[] = [];
   for (const message of messages) {

@@ -1,6 +1,3 @@
-// Grounding: asks bounded questions over candidates taken from one observation.
-// The model only chooses among observed candidates; code resolves coordinates,
-// counts matches, and checks date arithmetic. Every question offers an abstention.
 import {
   DecisionError,
   INSUFFICIENT_EVIDENCE,
@@ -16,7 +13,6 @@ import type { DecisionOutput, DecisionRequest, EvidenceItem } from "../ports/dec
 import { ModelCallError } from "../ports/model-call-error.ts";
 import type { ModelCallObserver } from "../ports/model-call-observer.ts";
 
-// A bounded choice keeps the question answerable; larger candidate sets abstain.
 export const MAX_CHOICE_CANDIDATES = 40;
 export const MAX_EVIDENCE_ITEMS = 80;
 
@@ -50,9 +46,7 @@ export type GroundingOutcome<T> =
       readonly evidenceIds: readonly string[];
       readonly servedBy: string;
       readonly fallbackReason: string | null;
-      // Probability the model gave the chosen option (threshold mode and option mode alike).
       readonly probability: number | null;
-      // Lead of the chosen option over the runner-up; null when there is no other option.
       readonly margin: number | null;
     }
   | { readonly status: "abstained"; readonly reason: GroundingAbstention; readonly detail: string };
@@ -64,12 +58,8 @@ export interface ScoreOutcome {
   readonly servedBy: string;
 }
 
-// Question templates. "v1" is the Phase 3 default. "v2" changes only option wording:
-// the candidate's label instead of its full description, and a plainer abstention
-// label. Both keep the required insufficient_evidence option id.
 export type QuestionTemplate = "v1" | "v2";
 
-// The caption of a field, from a "labels" relation in the observation (perception contract).
 export function labelTextFor(observation: Observation, element: ObservedElement): string | null {
   const relation = observation.relations.find((r) => r.kind === "labels" && r.to === element.id);
   if (relation === undefined) return null;
@@ -77,7 +67,6 @@ export function labelTextFor(observation: Observation, element: ObservedElement)
   return label === "" ? null : label;
 }
 
-// Describes a candidate with its caption when one is known, so a field can be matched by name.
 export function describeInContext(observation: Observation, element: ObservedElement): string {
   const caption = labelTextFor(observation, element);
   return caption === null ? describe(element) : `${describe(element)} captioned "${caption}"`;
@@ -100,11 +89,6 @@ export interface GroundingDeps {
   readonly timeoutMs: number;
   readonly observe?: ModelCallObserver;
   readonly template?: QuestionTemplate;
-  // "option": the model may answer none / insufficient_evidence (default).
-  // "threshold": the model chooses among candidates only; code abstains when the
-  // top probability is below `threshold`.
-  // minMargin: required lead of the top probability over the runner-up. It catches
-  // near-ties between duplicates that a probability threshold alone cannot.
   readonly abstention?:
     | { readonly mode: "option" }
     | { readonly mode: "threshold"; readonly threshold: number; readonly minMargin?: number };
@@ -118,17 +102,14 @@ export interface GroundingRequestBase {
 export class GroundingService {
   constructor(private readonly deps: GroundingDeps) {}
 
-  // Which visible control best matches the intent (for example "Guardar").
   selectControl(input: GroundingRequestBase & { readonly intent: string }): Promise<GroundingOutcome<ObservedElement>> {
     return this.choose({ ...input, kinds: CONTROL_CANDIDATE_KINDS, questionId: "select-control", what: "control" });
   }
 
-  // Which visible field should receive a value (for example the field labelled "Precio").
   selectField(input: GroundingRequestBase & { readonly intent: string }): Promise<GroundingOutcome<ObservedElement>> {
     return this.choose({ ...input, kinds: FIELD_CANDIDATE_KINDS, questionId: "select-field", what: "field" });
   }
 
-  // Counts rows whose visible text contains the identity as whole words. Done in code: no model call.
   matchUniqueRecord(input: { readonly observation: Observation; readonly identity: string }): GroundingOutcome<ObservedElement> {
     const needle = normalize(input.identity);
     if (needle === "") {
@@ -147,7 +128,6 @@ export class GroundingService {
     return { status: "grounded", value: row, evidenceIds: [row.id], servedBy: "code", fallbackReason: null, probability: null, margin: null };
   }
 
-  // Scores whether the observed screen supports an expected transition. Returns a level, never a yes/no guess.
   async scoreTransition(input: GroundingRequestBase & { readonly expectation: string }): Promise<ScoreOutcome | { status: "abstained"; reason: GroundingAbstention; detail: string }> {
     const question: ScoreQuestion = {
       kind: "score",
@@ -234,8 +214,6 @@ export class GroundingService {
     if (element === undefined) {
       return { status: "abstained", reason: "invalid_answer", detail: "selected element is not in the observation" };
     }
-    // Two visible candidates with the same kind and name cannot be told apart by label:
-    // acting on either could change the wrong record. Refuse instead of guessing.
     const twin = duplicateOf(element, candidates);
     if (twin !== null) {
       return { status: "abstained", reason: "ambiguous_duplicate", detail: `${element.kind} "${element.label}" also appears as ${twin.id}` };
@@ -311,7 +289,6 @@ export class GroundingService {
   }
 }
 
-// Text a decision model may read. Coordinates are deliberately absent.
 export function describe(element: ObservedElement): string {
   const value = element.value.state === "text" ? `value "${element.value.text}"` : `value ${element.value.state}`;
   return `${element.kind} "${element.label}" (${value}${element.disabled === true ? ", disabled" : ""})`;
@@ -337,7 +314,6 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// Lead of the selected option over the best other option; null with a single option.
 export function marginOf(probabilities: Readonly<Record<string, number>>, selected: string): number | null {
   const own = probabilities[selected];
   if (own === undefined) return null;
@@ -346,7 +322,6 @@ export function marginOf(probabilities: Readonly<Record<string, number>>, select
   return own - Math.max(...others);
 }
 
-// A different visible candidate with the same kind and (non-empty) normalized label.
 export function duplicateOf(element: ObservedElement, candidates: readonly ObservedElement[]): ObservedElement | null {
   const name = normalize(element.label);
   if (name === "") return null;

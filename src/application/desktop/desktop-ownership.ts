@@ -3,8 +3,6 @@ import type { Clock } from "../ports/clock.ts";
 
 export type OwnershipRejection = "expired" | "cancelled" | "closed";
 
-// Raised when a task cannot obtain exclusive use of a desktop. `expired` means the
-// task deadline passed while queued; the desktop was never touched.
 export class DesktopOwnershipError extends Error {
   constructor(
     readonly reason: OwnershipRejection,
@@ -15,16 +13,12 @@ export class DesktopOwnershipError extends Error {
   }
 }
 
-// Exclusive use of one desktop. `signal` aborts at the task deadline (reason:
-// DesktopError "timeout") or on service cancellation (reason: "cancelled").
-// The owner must call release() when it has stopped all desktop activity.
 export interface DesktopLease {
   readonly signal: AbortSignal;
   release(): void;
 }
 
 export interface AcquireInput {
-  // Identity of the desktop, e.g. its URL. Same key means same desktop.
   readonly key: string;
   readonly deadlineAt: Date;
   readonly signal: AbortSignal;
@@ -44,8 +38,6 @@ interface ActiveLease {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
-// Per-desktop exclusive ownership with FIFO waiting. Different desktops are
-// independent. All state changes happen synchronously, so no locks are needed.
 export class DesktopOwnership {
   private readonly queues = new Map<string, Waiter[]>();
   private readonly active = new Map<string, ActiveLease>();
@@ -95,13 +87,10 @@ export class DesktopOwnership {
     });
   }
 
-  // Number of leases currently held.
   get heldCount(): number {
     return this.active.size;
   }
 
-  // Refuses new acquisitions, rejects queued tasks, and cancels held leases.
-  // Resolves true once every lease is released, or false after graceMs.
   async close(graceMs: number): Promise<boolean> {
     this.closing = true;
     for (const [key, queue] of this.queues) {

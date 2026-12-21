@@ -1,10 +1,3 @@
-// Maps Decisions API answers to typed domain answers. Lives beside the adapter.
-// Wire shapes (verified against the live API):
-//   choice: { type: "choice", choice: <option key>, probabilities: { <key>: p }, confidence }
-//   score:  { type: "score", score, legend: { "<index>": <label> }, probabilities: { "<index>": p }, confidence }
-// A boolean question is sent as a choice over yes / no / insufficient_evidence.
-// The API returns no evidence citations: a choice cites the selected candidate
-// (which the grounding service then checks against the observation); other kinds cite nothing.
 import { ModelCallError } from "../../../application/ports/model-call-error.ts";
 import type { EvidenceItem } from "../../../application/ports/decision-model.ts";
 import {
@@ -56,7 +49,6 @@ function argmaxKey(probabilities: Record<string, number>): string {
   return best;
 }
 
-// Maps one answer object for one question into a validated domain answer.
 export function mapDecisionAnswer(answers: Readonly<Record<string, unknown>>, question: DecisionQuestion, evidence: readonly EvidenceItem[]): DecisionAnswer {
   const raw = record(answers[question.id], `answer for ${question.id}`);
   const evidenceIds = new Set(evidence.map((item) => item.id));
@@ -89,7 +81,6 @@ export function mapDecisionAnswer(answers: Readonly<Record<string, unknown>>, qu
       evidenceIds: evidenceIds.has(selected) ? [selected] : [],
     };
   } else {
-    // Score levels are sent in order; the API keys probabilities by index.
     const indices = question.levels.map((_, index) => String(index));
     const byIndex = probabilityMap(raw.probabilities, indices, "score probabilities");
     const probabilities: Record<string, number> = {};

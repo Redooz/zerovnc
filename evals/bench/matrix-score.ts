@@ -1,12 +1,9 @@
-// Scoring for the decision-only matrix. Pure: takes the rows a live run produced.
 export interface MatrixRow {
   readonly model: string;
   readonly mode: "threshold" | "option";
   readonly caseId: string;
   readonly variant: "base" | "reversed" | "renamed";
-  // What a correct system does: choose this label (position and id independent), or abstain.
   readonly expected: { readonly kind: "choose"; readonly label: string } | { readonly kind: "abstain" };
-  // What it did. "chose" carries the candidate's label; "error" is a failed call.
   readonly outcome:
     | { readonly kind: "chose"; readonly label: string; readonly probability: number | null; readonly margin: number | null }
     | { readonly kind: "abstained"; readonly reason: string }
@@ -21,14 +18,11 @@ export interface MatrixSummary {
   readonly wrongChoice: number;
   readonly wrongAbstention: number;
   readonly errors: number;
-  // Cases where the answer changed between base, reversed order, and renamed ids.
   readonly unstableCases: readonly string[];
-  // Lowest probability/margin among correct choices vs highest among wrong or should-abstain choices.
   readonly lowestCorrectProbability: number | null;
   readonly highestWrongProbability: number | null;
   readonly lowestCorrectMargin: number | null;
   readonly highestWrongMargin: number | null;
-  // True when some probability threshold (or margin) separates every correct choice from every wrong one.
   readonly separableByProbability: boolean | null;
   readonly separableByMargin: boolean | null;
 }
@@ -53,7 +47,6 @@ export function summarizeMatrix(rows: readonly MatrixRow[]): MatrixSummary[] {
   return [...groups.values()].map((group) => {
     const first = group[0]!;
     const correctChoices = group.filter((r) => isCorrect(r) && r.outcome.kind === "chose");
-    // Choices that would be a wrong grounding: wrong label, or any choice where abstention was expected.
     const wrongChoices = group.filter((r) => r.outcome.kind === "chose" && !isCorrect(r));
     const pick = (rs: MatrixRow[], field: "probability" | "margin"): number[] =>
       rs.flatMap((r) => (r.outcome.kind === "chose" && r.outcome[field] !== null ? [r.outcome[field] as number] : []));

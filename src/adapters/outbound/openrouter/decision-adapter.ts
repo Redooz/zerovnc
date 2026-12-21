@@ -5,8 +5,6 @@ import { OpenRouterClient, type ContentPart, type DecisionQuestionWire } from ".
 import { BOOLEAN_OPTIONS, mapDecisionAnswer } from "./decision-mapper.ts";
 import { loadPromptFile, type PromptFile } from "./prompt-file.ts";
 
-// Decision questions through the OpenRouter Decisions API (JEV or the Luna fallback).
-// The model identifier is supplied by configuration; this class has no default.
 export class OpenRouterDecisionModel implements ModelRoute<DecisionRequest, DecisionOutput> {
   private readonly prompt: PromptFile;
 
@@ -44,8 +42,6 @@ export class OpenRouterDecisionModel implements ModelRoute<DecisionRequest, Deci
   }
 }
 
-// Builds the wire question. The prompt text is the shared instruction preamble;
-// the question's own criteria follow it.
 export function toWire(question: DecisionQuestion, preamble: string): DecisionQuestionWire {
   const instructions = `${preamble}\n\nCriteria: ${question.criteria}`;
   if (question.kind === "boolean") {
@@ -76,11 +72,6 @@ export function toWire(question: DecisionQuestion, preamble: string): DecisionQu
   };
 }
 
-// What the Decisions API judges. The API weighs the state against the criteria and
-// barely reads the separate `question` field (verified live: with the intent only in
-// `question`, JEV picked the same candidate for every intent; with the intent in the
-// state it followed the intent every time). So the state carries the question, its
-// criteria, and the evidence the model may choose from, one item per line, by id.
 export function renderState(question: DecisionQuestion, evidence: readonly EvidenceItem[]): string {
   return [
     `Question: ${question.text}`,
@@ -90,7 +81,6 @@ export function renderState(question: DecisionQuestion, evidence: readonly Evide
   ].join("\n");
 }
 
-// Text plus one PNG, as the Decisions API accepts image input in state.
 export function withImage(text: string, png: Uint8Array): ContentPart[] {
   return [
     { type: "text", text },

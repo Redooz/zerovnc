@@ -40,7 +40,6 @@ const meta = (model: string) => ({
   latencyMs: 1,
 });
 
-// Decision double that records the last request and returns a canned answer.
 class FakeDecision implements ModelRoute<DecisionRequest, DecisionOutput> {
   requests: DecisionRequest[] = [];
   constructor(readonly model: string, private readonly answer: (r: DecisionRequest) => DecisionAnswer | Error) {}
@@ -74,7 +73,6 @@ describe("selectControl", () => {
     const service = new GroundingService({ primary, fallback: new FakeDecision("luna", () => new Error("unused")), timeoutMs: 1000 });
     const outcome = await service.selectControl({ observation: SAVE_SCREEN, intent: "Guardar", signal: signal() });
     expect(outcome).toMatchObject({ status: "grounded", value: { id: "e2", label: "Guardar" }, servedBy: "jev" });
-    // Candidates are only the visible controls, never the text field.
     const options = primary.requests[0]?.question.kind === "choice" ? primary.requests[0].question.options.map((o) => o.id) : [];
     expect(options).toEqual(["e1", "e2", "none", "insufficient_evidence"]);
   });

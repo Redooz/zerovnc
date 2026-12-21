@@ -15,7 +15,6 @@ export function openDatabase(path: string): Database {
   return db;
 }
 
-// Applies pending migrations, each in its own transaction, and records them.
 export function migrate(db: Database): number {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (

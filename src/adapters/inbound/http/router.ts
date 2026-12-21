@@ -15,7 +15,6 @@ export interface RouterDeps {
 
 export function createRouter(deps: RouterDeps): (request: Request) => Promise<Response> {
   return async (request) => {
-    // Every endpoint requires the bearer token, per the challenge contract.
     if (!isAuthorized(request, deps.bearerToken)) {
       return errorJson(401, "missing or invalid bearer token");
     }

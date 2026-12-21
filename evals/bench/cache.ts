@@ -1,11 +1,3 @@
-// Phase 3 step 3.7 measurement. Two caches, reported separately. Reads captured
-// screenshots only; never opens a desktop session. Costs a couple of cents.
-//   bun run bench:cache
-// A. Provider prompt caching (Haiku): the same stable instructions with and without a
-//    breakpoint, over distinct screens. Reports cache read/write tokens, cost, latency.
-//    DeepSeek is checked for any reported cache usage; nothing is assumed.
-// B. Local exact-frame cache: cold call, identical frame again (hit), then one changed
-//    pixel (miss). Reports latency, avoided calls, tokens, cost.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "../../src/bootstrap/config.ts";
@@ -64,7 +56,6 @@ async function main(): Promise<void> {
     };
   };
 
-  // A. Provider caching. Without breakpoint first, so it cannot benefit from entries the breakpoint run writes.
   const haiku = config.models.perception;
   console.log(`A. provider caching on ${haiku} (breakpoint supported by policy: ${supportsExplicitCacheBreakpoint(haiku)})`);
   const plain = new OpenRouterPerceptionModel(client, haiku, prompt, false);
@@ -77,7 +68,6 @@ async function main(): Promise<void> {
   const deepRows: CallRow[] = [];
   for (const i of [0, 0]) deepRows.push(await callDirect(deepseek, "deepseek-repeat", screens[i]!, SCREENS[i]!));
 
-  // B. Local exact-frame cache through the production perception use case.
   console.log("B. local exact-frame cache");
   const routes = createModelRoutes(config, logger);
   const clock = new SystemClock();
@@ -107,7 +97,6 @@ async function main(): Promise<void> {
   for (const [i, screen] of screens.entries()) {
     const name = SCREENS[i]!;
     await run("cold", screen, name);
-    // A fresh capture of the identical screen: new observation id and time, same pixels.
     await run("warm-identical", { ...screen, observationId: `${screen.observationId}-again`, capturedAt: new Date(), frameRevision: 2 }, name);
     const changed = screen.rgba.slice();
     changed[0] = (changed[0]! + 1) % 256;

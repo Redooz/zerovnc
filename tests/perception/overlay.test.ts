@@ -10,7 +10,6 @@ describe("drawNumberedBoxes", () => {
   test("draws a red border around the box and leaves the input untouched", () => {
     const source = blank();
     const out = drawNumberedBoxes(W, H, source, [{ number: 1, box: { x: 10, y: 10, w: 20, h: 10 } }]);
-    // The number tag covers the left edge, so the right and top edges are checked.
     expect(px(out, 29, 15)).toEqual([255, 0, 0]);
     expect(px(out, 20, 10)).toEqual([255, 0, 0]);
     expect(px(out, 20, 19)).toEqual([255, 0, 0]);
@@ -19,7 +18,6 @@ describe("drawNumberedBoxes", () => {
 
   test("the number tag is drawn inside the box's top-left corner", () => {
     const out = drawNumberedBoxes(W, H, blank(), [{ number: 8, box: { x: 2, y: 2, w: 30, h: 20 } }]);
-    // Tag background corner, away from the digit strokes, is yellow.
     expect(px(out, 10, 12)).toEqual([255, 255, 0]);
   });
 

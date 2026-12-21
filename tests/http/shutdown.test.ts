@@ -16,8 +16,6 @@ const BASE = "http://agent.test";
 const silentLogger: Logger = { info() {}, error() {} };
 const clock: Clock = { now: () => new Date("2026-10-10T12:00:00.000Z") };
 
-// A desktop whose capture never answers until the lease is cancelled, so the first task
-// holds the desktop and the second waits behind it.
 class HangingSession {
   closed = false;
   inputsAfterClose = 0;
@@ -47,7 +45,6 @@ class HangingSession {
   }
 }
 
-// File-backed so the test can read final statuses after shutdown closes the app's database.
 const DIR = mkdtempSync(join(tmpdir(), "shutdown-test-"));
 const DB_PATH = join(DIR, "agent.sqlite");
 
@@ -118,7 +115,6 @@ describe("shutdown with active and queued tasks", () => {
 
     const holder = await submit(app, "Tarea que ocupa el escritorio");
     const queued = await submit(app, "Tarea en cola");
-    // Wait until the holder has connected and the queued task is waiting for the lease.
     for (let i = 0; i < 400 && sessions.length === 0; i++) await Bun.sleep(5);
     expect(sessions.length).toBe(1);
 
@@ -132,7 +128,6 @@ describe("shutdown with active and queued tasks", () => {
     expect(b).toEqual({ estado: "fallida", resumen: CANCELLED_SUMMARY });
     expect(sessions[0]!.closed).toBe(true);
     expect(sessions[0]!.inputsAfterClose).toBe(0);
-    // Shutdown is bounded by the grace period plus the trace flush, with margin for scheduling.
     expect(elapsed).toBeLessThan(SHUTDOWN_GRACE_MS + TRACE_FLUSH_MS + 1_000);
   });
 

@@ -34,7 +34,6 @@ export class SubmitTask {
     try {
       this.deps.scheduler.schedule({ taskId: task.id, desktop: input.desktop });
     } catch (error) {
-      // Never leave a stored task en_curso without a worker behind it.
       await this.deps.repository.save(finishTask(task, "fallida", NOT_STARTED_SUMMARY, this.deps.clock.now()));
       throw error;
     }

@@ -47,7 +47,6 @@ export class VncDesktopSession implements DesktopSession {
       try {
         await this.connection.refresh(input.signal);
       } catch (error) {
-        // A failed refresh may leave the byte stream mid-message, so the session cannot be reused.
         this.closeNow();
         throw error;
       }
@@ -74,8 +73,6 @@ export class VncDesktopSession implements DesktopSession {
     this.closeNow();
   }
 
-  // Input is written in order with captures. An input whose signal has aborted by the
-  // time it reaches the wire is dropped, leaving the session open. A send failure closes the session.
   private sendInput(signal: AbortSignal, send: () => void): Promise<void> {
     return this.serialize(async () => {
       if (this.closed) throw new DesktopError("disconnected", "desktop session is closed");
@@ -89,7 +86,6 @@ export class VncDesktopSession implements DesktopSession {
     });
   }
 
-  // Runs operations one at a time, in arrival order.
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.queue.then(operation, operation);
     this.queue = run.catch(() => undefined);

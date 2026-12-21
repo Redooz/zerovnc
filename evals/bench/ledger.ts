@@ -1,9 +1,6 @@
-// Spend ledger for live benchmark runs. Enforces the Phase 3 cap across runs and
-// the single-run rule for held-out confirmation. Pure logic over a JSON file.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 export const PHASE3_CAP_USD = 5;
-// Spend before the benchmark existed (diagnostics and probes), counted conservatively.
 export const PRIOR_SPEND_USD = 0.05;
 
 export interface LedgerState {
@@ -27,7 +24,6 @@ export function remainingUsd(state: LedgerState): number {
   return state.capUsd - state.spentUsd;
 }
 
-// Throws before a call that could exceed the cap.
 export function assertCanSpend(state: LedgerState, estimateUsd: number): void {
   if (estimateUsd > remainingUsd(state)) throw new BudgetExceededError(remainingUsd(state), estimateUsd);
 }
@@ -49,7 +45,6 @@ export function saveLedger(path: string, state: LedgerState): void {
   writeFileSync(path, JSON.stringify(state, null, 2));
 }
 
-// Held-out cases are confirmed once. A marker file records the first confirmation.
 export function assertHeldOutAllowed(markerPath: string): void {
   if (existsSync(markerPath)) {
     throw new Error(`held-out split was already confirmed (${markerPath}); do not tune on it again`);

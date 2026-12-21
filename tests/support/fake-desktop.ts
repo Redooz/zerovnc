@@ -1,5 +1,3 @@
-// A fake desktop for tool and loop tests: a real DesktopExecutor over a scripted session that
-// logs every input, plus a controllable clock. No network.
 import { DesktopExecutor } from "../../src/application/desktop/desktop-executor.ts";
 import type { DesktopSession } from "../../src/application/ports/desktop-session.ts";
 import type { Clock } from "../../src/application/ports/clock.ts";
@@ -65,7 +63,6 @@ export function fakeDesktop(options: { deadlineInMs?: number; startMs?: number; 
   return { log, executor, controller, clock };
 }
 
-// Inputs only (no captures): what reached the desktop.
 export function inputsOf(log: readonly string[]): string[] {
   return log.filter((entry) => entry.startsWith("pointer") || entry.startsWith("key"));
 }

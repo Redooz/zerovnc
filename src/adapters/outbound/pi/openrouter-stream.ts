@@ -1,8 +1,3 @@
-// Pi stream function backed by OpenRouter chat completions with tool declarations. Pi reads the
-// transcript (system prompt, tool declarations, messages); this adapter maps it to the wire
-// format, makes one request per model turn, and reports the reply as Pi stream events.
-// Requests stop at the caller's abort signal and never outlive the remaining task budget.
-// Failures are encoded in the stream (never thrown), as the Pi StreamFn contract requires.
 import {
   createAssistantMessageEventStream,
   getCurrentSystemPrompt,
@@ -23,20 +18,15 @@ import { PI_API, PI_PROVIDER, zeroUsage } from "./pi-transcript-mapper.ts";
 
 export interface OpenRouterStreamOptions {
   readonly client: Pick<OpenRouterClient, "completeWithTools">;
-  // Primary model first; the fallback is tried once on an eligible failure.
   readonly primaryModel: string;
   readonly fallbackModel: string | null;
   readonly promptVersion: string;
   readonly maxTokens: number;
-  // Remaining task budget; each request's time limit is capped by it.
   readonly remainingMs: () => number;
   readonly cacheBreakpoint: (model: string) => boolean;
   readonly onCall: (event: ModelCallEvent) => void;
 }
 
-// Maps Pi transcript messages to OpenAI-style wire messages. A non-leading system message is
-// folded into the prompt by Pi (getCurrentSystemPrompt), so only user, assistant, and tool
-// messages are mapped here.
 export function toWireMessages(context: TranscriptContext, cacheBreakpoint: boolean): WireMessage[] {
   const out: WireMessage[] = [];
   const system = getCurrentSystemPrompt(context.messages);
@@ -74,7 +64,6 @@ export function toWireTools(context: TranscriptContext): WireTool[] {
   }));
 }
 
-// Text parts only; images are not sent (the planner reads text state).
 function textOf(parts: readonly (TextContent | ImageContent)[]): string {
   return parts
     .filter((part): part is TextContent => part.type === "text")
@@ -189,7 +178,6 @@ function parseArguments(raw: string): ToolCall["arguments"] {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) return parsed as ToolCall["arguments"];
   } catch {
-    // Fall through: the tool layer rejects the raw text with a validation error the model can read.
   }
   return { _raw: raw };
 }

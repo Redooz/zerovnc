@@ -9,8 +9,6 @@ interface RunningTask {
   readonly done: Promise<void>;
 }
 
-// Runs tasks in the background of the same process. Each task gets its own
-// AbortController; stop() cancels every running task and waits for them to exit.
 export class InProcessTaskScheduler implements TaskScheduler {
   private readonly running = new Map<TaskId, RunningTask>();
   private stopping = false;

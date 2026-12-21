@@ -3,7 +3,7 @@
 ## Verify
 
 - `bun run typecheck && bun test` — the only checks that exist (no lint/format script). Tests are deterministic and make zero network calls; do not add tests that hit OpenRouter.
-- ESM + Bun everywhere. Strict tsconfig: imports need `.ts` extensions (`allowImportingTsExtensions`), `noUncheckedIndexedAccess` and `verbatimModuleSyntax` are on. Bun pinned at 1.4.2 (matches `bun.lock` and the Docker image).
+- ESM + Bun everywhere. Strict tsconfig: imports need `.ts` extensions (`allowImportingTsExtensions`), `noUncheckedIndexedAccess` and `verbatimModuleSyntax` are on. Bun pinned at 1.5.0 (matches `bun.lock` and the Docker image).
 
 ## Architecture: hexagonal, enforced
 

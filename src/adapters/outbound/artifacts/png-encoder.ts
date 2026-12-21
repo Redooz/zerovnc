@@ -1,6 +1,5 @@
 import { deflateSync } from "node:zlib";
 
-// Encodes 8-bit RGBA pixels as a PNG (color type 6, no filtering).
 export function encodeRgbaPng(width: number, height: number, rgba: Uint8Array): Uint8Array {
   if (rgba.length !== width * height * 4) {
     throw new Error("RGBA buffer does not match PNG dimensions");
@@ -8,15 +7,15 @@ export function encodeRgbaPng(width: number, height: number, rgba: Uint8Array): 
   const stride = width * 4;
   const scanlines = new Uint8Array((stride + 1) * height);
   for (let y = 0; y < height; y++) {
-    scanlines[y * (stride + 1)] = 0; // filter type: none
+    scanlines[y * (stride + 1)] = 0;
     scanlines.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1);
   }
   const header = new Uint8Array(13);
   const view = new DataView(header.buffer);
   view.setUint32(0, width);
   view.setUint32(4, height);
-  header[8] = 8; // bit depth
-  header[9] = 6; // color type RGBA
+  header[8] = 8;
+  header[9] = 6;
   const signature = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
   return concat(
     signature,

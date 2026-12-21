@@ -24,7 +24,6 @@ const prompt = parsePromptFile("<!-- prompt-version: perception.vT -->\nRules.")
 
 describe("perception adapter", () => {
   test("a reply cut off at the token limit is rejected as truncated, not parsed", async () => {
-    // Valid-looking JSON that stopped because of the limit must still be refused.
     const base = serve('{"elements":[],"relations":[]}', "length");
     const model = new OpenRouterPerceptionModel(new OpenRouterClient("k", base), "m", prompt);
     await expect(model.call(request)).rejects.toMatchObject({ kind: "malformed" });

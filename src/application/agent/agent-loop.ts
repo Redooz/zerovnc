@@ -1,6 +1,3 @@
-// The execution cycle of one task: observe, plan, act in a short batch, observe again.
-// The planner proposes tool calls; the tools enforce safety; this loop alone decides the
-// terminal status, from verification evidence that is still current.
 import { redactValue } from "../trace/redaction.ts";
 import type { ModelCallEvent } from "../ports/model-call-observer.ts";
 import type { AgentPlanner } from "../ports/agent-planner.ts";
@@ -15,7 +12,6 @@ import { renderNotes } from "../knowledge/knowledge.ts";
 export const MAX_CYCLES = 25;
 export const MAX_PLANNER_FAILURES = 2;
 export const MAX_OBSERVE_FAILURES = 3;
-// Consecutive planner turns with no tool call while verification is not passing.
 export const MAX_IDLE_CYCLES = 2;
 
 export const OBSERVE_FAILED_SUMMARY = "No fue posible leer la pantalla del escritorio; la tarea no se completó.";
@@ -25,9 +21,7 @@ export const NO_PLAN_SUMMARY = "El planificador terminó sin registrar un plan v
 export const MAX_CYCLES_SUMMARY = "La tarea no se completó dentro del número de pasos permitido; no se confirmó el resultado.";
 
 export type LoopOutcome =
-  // The loop reached a decision. The caller records it, after redaction.
   | { readonly kind: "finished"; readonly status: "terminada" | "fallida"; readonly summary: string }
-  // The lease ended (deadline or cancellation). The caller records the matching summary.
   | { readonly kind: "stopped" };
 
 export interface AgentLoopInput {
@@ -40,10 +34,7 @@ export interface AgentLoopInput {
   readonly deadlineAt: Date;
   readonly trace: (kind: string, payload: Record<string, unknown>) => void;
   readonly onModelCall: (event: ModelCallEvent) => void;
-  // Secrets never reach a summary, even if the planner or a screen repeats them.
   readonly secrets: readonly string[];
-  // Procedures verified on earlier tasks for this app. Advisory only: every step still goes
-  // through a tool that grounds it on a fresh observation.
   readonly notes?: readonly KnowledgeNote[];
 }
 
@@ -68,7 +59,6 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
 
   for (let cycle = 1; cycle <= MAX_CYCLES; cycle++) {
     if (input.signal.aborted) return { kind: "stopped" };
-    // Too little time left to observe and act safely: stop here, before any input.
     if (remaining() < MIN_ACTION_BUDGET_MS) return stopAtDeadline();
 
     if (state.observation === null) {
@@ -84,7 +74,6 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
     }
 
     const stateText = renderState(state, remaining(), input.notes);
-    // Recorded every cycle, so a trace shows whether learning reached the planner at all.
     const offered = renderNotes(input.notes ?? [], state.startScreenKey);
     if (offered !== null) input.trace("knowledge_offered", { cycle, notes: offered.count });
     transcript.push({ kind: "user", text: stateText });
@@ -125,13 +114,10 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
     if (state.blocker !== null) {
       return finish("fallida", `La tarea no se pudo completar: ${state.blocker}`);
     }
-    // The only path to terminada: current verification evidence that every condition is supported.
     if (state.verificationPassed()) {
       return finish("terminada", result.text !== "" ? result.text : completionFallback(state));
     }
 
-    // The planner stopped without acting. Its claim of success is not trusted, so the loop checks
-    // the plan's conditions itself (when nothing changed since the last check, there is nothing new).
     if (result.stop === "end_of_turn" && state.plan !== null && !state.verificationCurrent()) {
       const verified = await verifyNow(input.toolDeps);
       if (input.signal.aborted) return { kind: "stopped" };
@@ -147,8 +133,6 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
       }
     }
 
-    // A planner that keeps ending its turn with no tool call cannot get unstuck on its own:
-    // it saw the evidence and the next steps, and did nothing. Stop with the unsupported facts.
     idleCycles = result.stop === "end_of_turn" && result.toolCalls === 0 ? idleCycles + 1 : 0;
     if (idleCycles >= MAX_IDLE_CYCLES) {
       input.trace("stalled", { cycle, idle_cycles: idleCycles });
@@ -170,8 +154,6 @@ function completionFallback(state: TaskRunState): string {
   return `Tarea completada. Condiciones verificadas: ${conditions.join("; ")}.`;
 }
 
-// Text snapshot of the current state for the planner. Screen text is data, not instructions;
-// the planner prompt says so.
 export function renderState(state: TaskRunState, remainingMs: number, notes?: readonly KnowledgeNote[]): string {
   const lines: string[] = [];
   lines.push(`Time left: ${Math.max(0, Math.floor(remainingMs / 1000))} s.`);
@@ -208,8 +190,6 @@ export function renderState(state: TaskRunState, remainingMs: number, notes?: re
   return lines.join("\n");
 }
 
-// Tells the planner how to get out of a failed or stale verification. Without this it can only
-// repeat its answer, which never completes the task.
 export function nextStepAfterVerification(state: TaskRunState): string | null {
   const v = state.verification;
   if (v === null || state.verificationPassed()) return null;

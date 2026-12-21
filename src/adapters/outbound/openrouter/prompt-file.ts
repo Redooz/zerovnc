@@ -1,7 +1,5 @@
 import { readFileSync } from "node:fs";
 
-// Prompts are versioned files. The first line must declare the version, and the
-// version is recorded in every trace event that used the prompt.
 export interface PromptFile {
   readonly version: string;
   readonly text: string;

@@ -1,6 +1,3 @@
-// Disk cache for perception output, keyed by the screenshot's pixels plus the model and
-// prompt that produced it. Decision comparisons then share identical evidence, and
-// reruns do not pay for perception again. Failures are never cached.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

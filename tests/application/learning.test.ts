@@ -1,6 +1,3 @@
-// What a verified task may teach a later task, and what it may never teach. These run the real
-// use case, the real tools, and the real SQLite knowledge table with a scripted planner and stubbed
-// models: no model calls, no desktop.
 import { afterEach, describe, expect, test } from "bun:test";
 import { type Database } from "bun:sqlite";
 import { openDatabase } from "../../src/adapters/outbound/sqlite/database.ts";
@@ -96,7 +93,6 @@ async function runTask(opts: {
   return { status: stored?.status ?? "?", summary: stored?.summary ?? "", notes: await knowledge.forApp(APP_KEY, MAX_NOTES_PER_TASK) };
 }
 
-// Verifies in cycle 2 after acting in cycle 1.
 const CLICK_THEN_VERIFY = (cycle: number): readonly ToolCallSpec[] | "end" =>
   cycle === 1
     ? [{ name: "set_plan", args: PLAN }, { name: "click_control", args: { control: "Guardar" } }]
@@ -125,7 +121,6 @@ describe("what a verified task teaches", () => {
     expect(text).not.toContain("Ana Torres");
     expect(text).not.toContain("3157654321");
     expect(text).not.toContain(DESKTOP.password);
-    // Selecting a record teaches nothing: its label is the record text.
     expect(run.notes[0]!.steps.join(" ")).not.toContain("selected");
   });
 
@@ -142,7 +137,6 @@ describe("what a verified task teaches", () => {
   });
 
   test("a refused action teaches nothing", async () => {
-    // click_control on a stale observation is refused, so nothing was acted on.
     const run = await runTask({ plan: (cycle) => (cycle === 1 ? [{ name: "click_control", args: { control: "Guardar" } }] : [{ name: "report_blocker", args: { reason: "sin observación" } }]) });
     expect(run.notes).toHaveLength(0);
   });
@@ -176,7 +170,6 @@ describe("learning is visible in the trace", () => {
     const run = await runTask({ plan: CLICK_THEN_VERIFY });
     const second = await runTask({ plan: CLICK_THEN_VERIFY, learning: true });
     expect(run.notes).toHaveLength(1);
-    // The second task starts on the same screen, so the first task's note applies to it.
     expect(second.notes).toHaveLength(1);
     expect(second.notes[0]!.steps).toEqual(['clicked "Guardar"']);
   });

@@ -7,13 +7,10 @@ const CheckResponseSchema = z.object({
   checks: z.array(z.object({ nombre: z.string(), ok: z.boolean() })),
 });
 
-// Calls the desktop's reset and check endpoints. Check results carry no app
-// values, only pass/fail per named check.
 export class HttpDesktopControl implements DesktopControl {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
-    // Reset restarts the browser, so it gets more time than a check.
     private readonly resetTimeoutMs: number = 60_000,
     private readonly checkTimeoutMs: number = 15_000,
   ) {}

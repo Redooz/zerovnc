@@ -1,9 +1,6 @@
 export const REDACTED = "[redacted]";
 
-// Replaces every occurrence of each secret with a marker, in strings nested at any
-// depth. Empty secrets are ignored. Values are copied; the input is not modified.
 export function redactValue<T>(value: T, secrets: readonly string[]): T {
-  // Longest first, so a secret that contains another is replaced whole.
   const known = secrets.filter((secret) => secret.length > 0).sort((a, b) => b.length - a.length);
   if (known.length === 0) return value;
   return redactNode(value, known) as T;

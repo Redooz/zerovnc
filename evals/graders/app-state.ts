@@ -1,6 +1,5 @@
 import type { CheckResult } from "./result.ts";
 
-// Result of POST /__check on the desktop. `unavailable` means no evidence.
 export type AppStateEvidence =
   | { readonly kind: "unavailable"; readonly reason: string }
   | { readonly kind: "checked"; readonly pass: boolean; readonly checks: readonly { nombre: string; ok: boolean }[] };

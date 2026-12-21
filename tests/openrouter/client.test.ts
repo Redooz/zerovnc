@@ -37,7 +37,6 @@ describe("OpenRouterClient", () => {
     const reply = await new OpenRouterClient(KEY, base).complete(CALL(new AbortController().signal));
     expect(reply).toMatchObject({ content: '{"ok":true}', servedBy: "anthropic/claude-haiku-5.5-20260101", promptTokens: 12, completionTokens: 3, costUsd: 0.0004 });
     expect(seenAuth).toBe(`Bearer ${KEY}`);
-    // The base path (/api/v1) must be kept, not replaced by the endpoint path.
     expect(seenPath).toBe("/api/v1/chat/completions");
   });
 

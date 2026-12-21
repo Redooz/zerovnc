@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
 
-// Checks `Authorization: Bearer <token>` in constant time.
 export function isAuthorized(request: Request, expectedToken: string): boolean {
   const header = request.headers.get("authorization");
   if (header === null) return false;

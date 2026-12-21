@@ -1,6 +1,3 @@
-// Observation contract for one captured screen. An observation is the only
-// evidence later decisions may cite: element identifiers are scoped to one
-// observation, and every box, relation, and value must be checkable here.
 import type { TaskId } from "../tasks/task.ts";
 
 export const CONTROL_KINDS = [
@@ -24,7 +21,6 @@ export const CONTROL_KINDS = [
 ] as const;
 export type ControlKind = (typeof CONTROL_KINDS)[number];
 
-// Pixels, integers, origin at the top-left of the screenshot.
 export interface Box {
   readonly x: number;
   readonly y: number;
@@ -32,14 +28,12 @@ export interface Box {
   readonly h: number;
 }
 
-// "unknown" means the content exists but could not be read. It is never a guess.
 export type ElementValue =
   | { readonly state: "text"; readonly text: string }
   | { readonly state: "empty" }
   | { readonly state: "not_applicable" }
   | { readonly state: "unknown" };
 
-// A numbered candidate box drawn on a screenshot so a model can answer by number.
 export interface NumberedBox {
   readonly number: number;
   readonly box: Box;
@@ -52,12 +46,9 @@ export interface ObservedElement {
   readonly value: ElementValue;
   readonly box: Box;
   readonly visible: boolean;
-  // True only when the control is visibly greyed out or inactive. Absent means not disabled.
   readonly disabled?: boolean;
 }
 
-// "labels": `from` is a label that names field `to`.
-// "header_of": `from` is a column header that applies to `to` (a cell or row).
 export interface ElementRelation {
   readonly kind: "labels" | "header_of";
   readonly from: string;
@@ -87,7 +78,6 @@ const ELEMENT_ID = /^[A-Za-z0-9_-]{1,40}$/;
 export const MAX_LABEL_LENGTH = 300;
 export const MAX_VALUE_LENGTH = 2_000;
 
-// Returns every problem found, so a rejected observation explains all of them at once.
 export interface ObservationShape {
   readonly id: string;
   readonly width: number;
@@ -143,8 +133,6 @@ function boxIssues(where: string, box: Box, width: number, height: number, visib
   }
   if (box.w < 1 || box.h < 1) issues.push(`${where}: box must have positive size`);
   if (box.x < 0 || box.y < 0) issues.push(`${where}: box starts outside the screen`);
-  // Off-screen elements (scrolled away) may legitimately lie outside the screen,
-  // but a visible element must be fully inside the screenshot to be clickable evidence.
   if (visible && (box.x + box.w > width || box.y + box.h > height)) {
     issues.push(`${where}: visible box extends outside the screen`);
   }

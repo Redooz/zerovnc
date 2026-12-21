@@ -13,9 +13,6 @@ export interface RecordInput {
   readonly parentSpanId?: string | null;
 }
 
-// Records trace events in order. Recording never throws: a failed write is counted
-// and logged, so tracing cannot break the desktop work it describes. Payloads are
-// redacted before they leave this object.
 export class TraceRecorder {
   private readonly taskSecrets = new Map<TaskId, string[]>();
   private readonly globalSecrets: string[];
@@ -34,8 +31,6 @@ export class TraceRecorder {
     this.globalSecrets = [...globalSecrets];
   }
 
-  // Registers a secret for one task (for example the desktop password). Forgotten
-  // when the task's trace is finished.
   addSecret(taskId: TaskId, secret: string): void {
     const list = this.taskSecrets.get(taskId) ?? [];
     list.push(secret);
@@ -60,7 +55,6 @@ export class TraceRecorder {
       at: this.deps.clock.now(),
       payload: redactValue(input.payload ?? {}, secrets),
     };
-    // Appends run one after another, so the stored order matches the record order.
     this.inflight = this.inflight
       .then(() => this.deps.repository.append([event]))
       .catch((error: unknown) => {
@@ -74,8 +68,6 @@ export class TraceRecorder {
     return event.spanId;
   }
 
-  // Waits for pending writes, up to timeoutMs. Returns false if writes are still
-  // pending; callers must not wait longer, so shutdown is never delayed by tracing.
   async flush(timeoutMs: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<false>((resolve) => {

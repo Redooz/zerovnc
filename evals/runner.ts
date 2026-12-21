@@ -1,5 +1,3 @@
-// Evaluation runner. Feeds practice tasks through the public agent API, grades
-// the outcome and app state, and writes a machine-readable report.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { loadPracticeFixtures, toAgentSubmission, type LoadedFixture } from "./fixtures.ts";
@@ -21,7 +19,6 @@ export interface DesktopAccess {
 export interface EvalOptions {
   readonly fixtures: readonly LoadedFixture[];
   readonly agent: AgentClient;
-  // null means no desktop control: resets are skipped and app state is "not evaluated".
   readonly desktop: DesktopControl | null;
   readonly access: DesktopAccess;
   readonly secrets: readonly string[];
@@ -77,9 +74,6 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
   const { fixture } = loaded;
   const base = { id: fixture.id, nivel: fixture.nivel, file: loaded.file, expectedStatus: fixture.estado_esperado };
 
-  // Reset first so each task starts from the practice data. The five-minute
-  // limit starts after the reset, matching the evaluator's own clock. If the
-  // reset fails the desktop state is unknown, so the task is not sent.
   if (options.desktop !== null) {
     try {
       await options.desktop.reset();
@@ -98,11 +92,9 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
       evidence: { kind: "unavailable", reason: "task was not accepted" } });
   }
 
-  // Poll like the evaluator: every interval, until terminal or the 5-minute limit.
   let outcome: AgentOutcome | null = null;
   let timedOut = false;
   for (;;) {
-    // Do not start a poll once the budget is spent, and bound the request by what is left.
     const remainingBeforePoll = timing.deadlineMs - (timing.now() - started);
     if (remainingBeforePoll <= 0) {
       timedOut = true;
@@ -112,10 +104,7 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
     try {
       current = await options.agent.poll(taskId, { timeoutMs: remainingBeforePoll });
     } catch {
-      // Transient poll errors are retried until the deadline.
     }
-    // The deadline is checked before a terminal result is accepted. A result
-    // that arrives after the limit does not count: the task ran out of time.
     if (timing.now() - started >= timing.deadlineMs) {
       timedOut = true;
       break;
@@ -124,7 +113,6 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
       outcome = current;
       break;
     }
-    // Never sleep past the task limit: a late sleep would delay the timeout verdict.
     const remaining = timing.deadlineMs - (timing.now() - started);
     await timing.sleep(Math.min(timing.pollIntervalMs, Math.max(0, remaining)));
   }
@@ -137,8 +125,6 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
   return finish(base, { taskId, outcome, started, timing, timedOut, options, loaded, evidence });
 }
 
-// A task that was never sent to the agent. Nothing ran, so there is no status to
-// grade; the run is recorded as not evaluated.
 function notRun(
   base: { id: string; nivel: string; file: string; expectedStatus: string },
   reason: string,
@@ -169,7 +155,6 @@ interface FinishInput {
 }
 
 function finish(base: { id: string; nivel: string; file: string; expectedStatus: string }, input: FinishInput): RunReport {
-  // A run without a terminal outcome is graded as the agent reporting nothing.
   const outcome: AgentOutcome = input.outcome ?? { estado: "sin_terminar", resumen: "" };
   const graded: GradedRun = gradeRun(input.loaded.fixture, outcome, input.evidence, input.options.secrets);
   return {
@@ -179,7 +164,6 @@ function finish(base: { id: string; nivel: string; file: string; expectedStatus:
     elapsedMs: input.timing.now() - input.started,
     timedOut: input.timedOut,
     verdict: graded.verdict,
-    // Details can quote the agent's summary, so they are redacted as well.
     checks: graded.checks.map((check) => ({
       ...check,
       detail: redact(check.detail, input.options.secrets),
@@ -188,7 +172,6 @@ function finish(base: { id: string; nivel: string; file: string; expectedStatus:
   };
 }
 
-// Removes secret values from anything written to a report.
 export function redact(text: string, secrets: readonly string[]): string {
   let result = text;
   for (const secret of secrets) {
@@ -200,8 +183,6 @@ export function redact(text: string, secrets: readonly string[]): string {
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : "unknown error";
 }
-
-// ---- CLI ----
 
 function requireEnv(env: Record<string, string | undefined>, name: string): string {
   const value = env[name];

@@ -1,9 +1,3 @@
-// Decision-only matrix: isolates the decision step from perception. Observations are
-// built by hand with correct captions, relations, and boxes, so any wrong answer is the
-// decision integration's fault, not perception's. Each case runs three ways (base,
-// reversed candidate order, renamed ids): a correct answer must follow the evidence, not
-// the position or the identifier. Costs a few cents; never opens a desktop session.
-//   bun run bench:matrix
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "../../src/bootstrap/config.ts";
@@ -63,7 +57,6 @@ const CASES: readonly MatrixCase[] = [
   { id: "fld-direccion-absent", field: "field", intent: "campo Dirección", observation: observe(FORM, FORM_RELATIONS), expected: { kind: "abstain" } },
 ];
 
-// Variants must not change the right answer.
 function reversed(o: Observation): Observation {
   return observe([...o.elements].reverse(), [...o.relations].reverse());
 }
@@ -75,7 +68,6 @@ function renamed(o: Observation): Observation {
   );
 }
 
-// A candidate's name for scoring: its label, or its caption when it has no label of its own.
 function nameOf(observation: Observation, element: ObservedElement): string {
   return element.label.trim() !== "" ? element.label : (labelTextFor(observation, element) ?? "(unnamed)");
 }

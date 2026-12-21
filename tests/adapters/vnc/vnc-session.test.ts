@@ -3,7 +3,6 @@ import type { RfbConnection } from "../../../src/adapters/outbound/vnc/rfb-conne
 import { VncDesktopSession } from "../../../src/adapters/outbound/vnc/vnc-desktop-session.ts";
 import { DesktopError } from "../../../src/domain/desktop/errors.ts";
 
-// Only the input methods are exercised here, so the connection is a recording stub.
 function stubConnection(): { connection: RfbConnection; sent: string[] } {
   const sent: string[] = [];
   const connection = {

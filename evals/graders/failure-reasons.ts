@@ -1,7 +1,5 @@
 import type { CheckResult } from "./result.ts";
 
-// Each expected reason key must appear in the summary. Punctuation and spacing
-// are ignored, so "52.345.678" matches "52345678".
 export function gradeFailureReasons(keys: readonly string[], summary: string): CheckResult {
   if (keys.length === 0) {
     return { name: "razon", outcome: "pass", detail: "no failure reasons required" };

@@ -32,7 +32,6 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info("shutting down", { signal });
-    // Stop accepting requests first, then cancel and drain tasks, then close the DB.
     await server.stop(true);
     await app.shutdown();
     process.exit(0);

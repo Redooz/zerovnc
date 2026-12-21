@@ -1,5 +1,3 @@
-// Maps between the domain Task and its SQLite row. Lives beside the repository
-// that uses it; the domain never sees row shapes.
 import { TASK_STATUSES, type Task, type TaskStatus } from "../../../domain/tasks/task.ts";
 
 export interface TaskRow {

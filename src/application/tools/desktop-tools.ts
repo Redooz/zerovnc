@@ -1,9 +1,3 @@
-// Desktop tools for one task. Each tool is a closure over that task's executor, perception,
-// grounding, and run state, so no state is shared between tasks. Safety rules live here:
-// - acting tools need a fresh observation (the one they were grounded on, with no input since);
-// - acting tools refuse when the task deadline is too close to finish the action;
-// - ambiguous or unsupported targets are refused, never guessed;
-// - every input advances the input version, which invalidates earlier verification.
 import { z } from "zod";
 import type { Clock } from "../ports/clock.ts";
 import type { DesktopExecutor, ActionResult } from "../desktop/desktop-executor.ts";
@@ -16,15 +10,12 @@ import type { ToolDefinition, ToolResult } from "./contract.ts";
 import type { TaskId } from "../../domain/tasks/task.ts";
 import { ToolSet, type ToolInvocationRecord } from "./contract.ts";
 
-// Remaining budget a single acting tool needs (before its input is sent).
 export const MIN_ACTION_BUDGET_MS = 3_000;
-// Budget kept back for reading the screen after a wait.
 export const OBSERVATION_RESERVE_MS = 15_000;
 export const WAIT_MAX_MS = 5_000;
 export const WAIT_MIN_MS = 200;
 export const MAX_SCROLL_STEPS = 10;
 
-// Keys and chords the planner may press. Anything else is refused before it reaches the desktop.
 export const SUPPORTED_KEYS = [
   "Return",
   "Enter",
@@ -53,15 +44,11 @@ export interface DesktopToolDeps {
   readonly state: TaskRunState;
   readonly clock: Clock;
   readonly deadlineAt: Date;
-  // Lease signal: aborts at the task deadline or on cancellation.
   readonly signal: AbortSignal;
 }
 
-// Descriptions are model-facing prompt text; bump DESKTOP_TOOLS_VERSION when they change.
 export const DESKTOP_TOOLS_VERSION = "desktop-tools.v2";
 
-// Per-task tool set. Every outcome is noted in the run state (the planner sees recent results)
-// and passed to `onInvocation` for tracing.
 export function createTaskToolSet(
   deps: DesktopToolDeps,
   hooks: { readonly now: () => number; readonly onInvocation: (record: ToolInvocationRecord) => void },
@@ -112,8 +99,6 @@ function ok(message: string, data?: Record<string, unknown>): ToolResult {
   return data === undefined ? { status: "ok", message } : { status: "ok", message, data };
 }
 
-// Captures a fresh observation after the repaint window, then perceives it.
-// Updates the run state; the loop and other tools read the observation from there.
 export async function observeNow(deps: DesktopToolDeps): Promise<ToolResult> {
   if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
   const screenshot = await deps.executor.observe();
@@ -127,7 +112,6 @@ export async function observeNow(deps: DesktopToolDeps): Promise<ToolResult> {
   return ok(`observed the screen: ${visible} visible elements`, { observation_id: outcome.observation.id, visible_elements: visible });
 }
 
-// Interprets a batch of executor results. The first non-executed action ends the batch.
 function fromBatch(results: readonly ActionResult[], success: string): ToolResult {
   const failure = results.find((result) => result.status !== "executed");
   if (failure === undefined) return ok(success);
@@ -140,7 +124,6 @@ function centerOf(element: ObservedElement): { x: number; y: number } {
   return { x: Math.floor(element.box.x + element.box.w / 2), y: Math.floor(element.box.y + element.box.h / 2) };
 }
 
-// A successful action on a grounded control or field. `subject` is the label only.
 function disabledRefusal(label: string): ToolResult {
   return { status: "refused", message: `"${label}" is disabled; nothing was clicked` };
 }
@@ -307,9 +290,6 @@ function setPlanTool(deps: DesktopToolDeps) {
   } satisfies ToolDefinition<z.ZodType<{ goal: string; steps: string[]; completion_conditions: string[] }>>;
 }
 
-// Checks every completion condition of the plan against a fresh observation and stores the
-// evidence in the run state. Shared by the verify_result tool and by the loop, which verifies on
-// its own when the planner stops without having verified.
 export async function verifyNow(deps: DesktopToolDeps): Promise<ToolResult> {
   const plan = deps.state.plan;
   if (plan === null) return { status: "refused", message: "no plan is recorded: call set_plan first" };
@@ -364,15 +344,11 @@ function reportBlockerTool(deps: DesktopToolDeps) {
   } satisfies ToolDefinition<z.ZodType<{ reason: string }>>;
 }
 
-// Adds the UI target to a successful result, so the run can be reduced to a reusable procedure.
-// The label is the only thing kept: the typed value is never part of the note.
 async function withSubject(result: Promise<ToolResult>, subject: string): Promise<ToolResult> {
   const settled = await result;
   return settled.status === "ok" ? { ...settled, subject } : settled;
 }
 
-// Sends one batch of inputs. Records the input before sending, so any input invalidates
-// earlier observations and verifications even when the batch fails part way.
 async function sendBatch(deps: DesktopToolDeps, batch: Parameters<DesktopExecutor["run"]>[0], success: string): Promise<ToolResult> {
   deps.state.recordInput();
   const results = await deps.executor.run(batch);

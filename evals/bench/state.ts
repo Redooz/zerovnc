@@ -1,13 +1,3 @@
-// Phase 4 benchmark: does perception mark disabled controls correctly? Read-only: it reads
-// captured screenshots and never opens a desktop session or sends input.
-//   bun run evals/bench/state.ts --split development
-//   bun run evals/bench/state.ts --split held_out      (runs once; marker file)
-// Per screen, compares the elements perception flagged as disabled with the labelled list.
-//   recall      flagged expected-disabled controls / expected-disabled controls
-//   false flags flagged controls that are not in an exhaustive list
-// Screens whose list is not exhaustive only report their flags, for manual review.
-// Uses the same on-disk perception cache as bench:decisions, so a screen is perceived once
-// per prompt version.
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";

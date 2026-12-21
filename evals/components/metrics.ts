@@ -1,22 +1,12 @@
-// Component eval scoring. Pure functions over case results. Expected labels live
-// only in the evaluator; the application never sees them. Development and held-out
-// cases are scored separately and may never share a case id.
-
 export type EvalSplit = "development" | "held_out";
 
 export type CaseKind = "target" | "field" | "record" | "transition";
 
-// What the evaluator expected, and what the system produced.
-// reason "any" accepts any abstention reason.
-// kind "error" is an outcome only (never an expectation): the call failed (provider,
-// model, perception, malformed answer). A failure is not evidence that a target is
-// missing, so it is never a correct abstention.
 export type Expectation =
   | { readonly kind: "grounded"; readonly elementId: string }
   | { readonly kind: "abstain"; readonly reason: string }
   | { readonly kind: "error"; readonly reason: string };
 
-// Abstention reasons that mean the system failed rather than judged.
 export function isErrorReason(reason: string): boolean {
   return reason === "perception_failed" || reason === "model_failed" || reason === "invalid_answer" || reason === "unexpected" || reason.startsWith("model_");
 }
@@ -35,17 +25,11 @@ export interface CaseResult {
 
 export interface SplitMetrics {
   readonly cases: number;
-  // Grounded expectations that were grounded to the right element.
   readonly targetRecall: number | null;
-  // Grounded answers that matched the expected element (precision of grounding).
   readonly groundingPrecision: number | null;
-  // Abstention expectations that were met by an abstention with the same reason.
   readonly abstentionCorrectness: number | null;
-  // Fraction of all cases decided correctly (grounded to the right element, or abstained for the right reason).
   readonly decisionAccuracy: number;
-  // Cases where the call failed (provider, model, perception, malformed answer).
   readonly errorRate: number;
-  // Grounded answers that were wrong (wrong element, or any grounding when abstention was expected), over all cases.
   readonly wrongGroundingRate: number;
   readonly fallbackRate: number;
   readonly latencyP50Ms: number;
@@ -67,7 +51,6 @@ export class SplitLeakError extends Error {
   }
 }
 
-// Refuses to score when a case id is in both splits, so held-out results cannot be tuned on.
 export function assertNoSplitLeak(results: readonly CaseResult[]): void {
   const dev = new Set(results.filter((r) => r.split === "development").map((r) => r.caseId));
   const leaked = [...new Set(results.filter((r) => r.split === "held_out" && dev.has(r.caseId)).map((r) => r.caseId))];
@@ -127,9 +110,7 @@ export interface ConfigSummary {
 }
 
 export interface WinnerCriteria {
-  // Configurations within this distance of the best accuracy/abstention qualify on speed.
   readonly tolerance: number;
-  // Floors a configuration must meet to be recommended at all.
   readonly minAccuracy: number;
   readonly maxErrorRate: number;
   readonly maxWrongGroundingRate: number;
@@ -142,10 +123,6 @@ export const DEFAULT_WINNER_CRITERIA: WinnerCriteria = {
   maxWrongGroundingRate: 0.1,
 };
 
-// Selection rule: only configurations that meet the correctness floors are eligible;
-// among those within `tolerance` of the best accuracy and abstention correctness, pick
-// the lowest p50 latency. Returns null when no configuration is eligible: a fast
-// configuration that is not correct is never recommended.
 export function selectWinner(configs: readonly ConfigSummary[], criteria: Partial<WinnerCriteria> = {}): ConfigSummary | null {
   const c = { ...DEFAULT_WINNER_CRITERIA, ...criteria };
   const eligible = configs.filter(

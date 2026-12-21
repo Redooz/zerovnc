@@ -2,12 +2,9 @@ import { ModelCallError } from "../ports/model-call-error.ts";
 import type { ModelRoute } from "./route.ts";
 
 export interface RetryPolicy {
-  // Total attempts including the first.
   readonly attempts: number;
   readonly backoffMs: number;
-  // Injected for tests; abortable by the request signal.
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
-  // Called before each retry, so every attempt is visible to traces and reports.
   readonly onRetry?: (info: { readonly model: string; readonly attempt: number; readonly reason: string }) => void;
 }
 
@@ -26,9 +23,6 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-// Retries a route only on retryable provider failures. Never retries after the
-// caller's signal aborts (cancellation or the task deadline), and the backoff sleep
-// ends as soon as the signal aborts. Other failures pass through unchanged.
 export function withRetry<Req extends { readonly signal: AbortSignal }, Res>(
   route: ModelRoute<Req, Res>,
   policy: RetryPolicy = DEFAULT_RETRY,

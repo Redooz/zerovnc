@@ -1,12 +1,7 @@
 import { z } from "zod";
 
-// Runtime configuration, validated once at startup. Secrets are read from the
-// environment only and are never echoed back in error messages.
-
 const DEFAULT_TASK_TIMEOUT_MS = 300_000;
 
-// Model IDs are configuration, never hardcoded in adapters. Defaults are the
-// Phase 3 choices; changing a model must not require a code change.
 export const DEFAULT_MODELS = {
   perception: "anthropic/claude-haiku-5.5",
   perceptionFallback: "deepseek/deepseek-v4.1-flash",
@@ -16,7 +11,6 @@ export const DEFAULT_MODELS = {
   plannerFallback: "deepseek/deepseek-v4.1-flash",
 } as const;
 
-// Provider/model style identifiers. Rejects whitespace, quotes, and control characters.
 const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._:-]*)*$/;
 const ModelIdSchema = z.string().trim().min(1).max(200).regex(MODEL_ID_PATTERN, "must be a model identifier such as provider/model");
 
@@ -32,10 +26,7 @@ const ConfigSchema = z.object({
   DECISION_FALLBACK_MODEL: ModelIdSchema.default(DEFAULT_MODELS.decisionFallback),
   PLANNER_MODEL: ModelIdSchema.default(DEFAULT_MODELS.planner),
   PLANNER_FALLBACK_MODEL: ModelIdSchema.default(DEFAULT_MODELS.plannerFallback),
-  // Reuse procedures verified by earlier tasks on the same app. Off by default: a note is
-  // advisory, and turning it off removes the only feature whose prompt text changes per task.
   LEARNING_ENABLED: z.enum(["true", "false"]).default("false"),
-  // OpenRouter provider routing for chat completions. "none" keeps OpenRouter's default.
   OPENROUTER_PROVIDER_SORT: z.enum(["throughput", "latency", "price", "none"]).default("none"),
   TASK_TIMEOUT_MS: z.coerce
     .number()
@@ -53,9 +44,7 @@ export interface AppConfig {
   readonly artifactDir: string;
   readonly taskTimeoutMs: number;
   readonly models: ModelConfig;
-  // Absent means learning is off; the safe reading for a literal config.
   readonly learningEnabled?: boolean;
-  // Optional so existing callers need not set it; undefined means OpenRouter's default routing.
   readonly providerSort?: "throughput" | "latency" | "price" | null;
 }
 
@@ -78,7 +67,6 @@ export class ConfigError extends Error {
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const parsed = ConfigSchema.safeParse(env);
   if (!parsed.success) {
-    // Report field names and messages only; never values.
     const issues = parsed.error.issues.map((issue) => {
       const field = issue.path.join(".") || "(root)";
       return `${field}: ${issue.message}`;

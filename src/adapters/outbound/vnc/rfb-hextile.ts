@@ -2,11 +2,6 @@ import { DesktopError } from "../../../domain/desktop/errors.ts";
 import type { RfbFramebuffer } from "./rfb-framebuffer.ts";
 import type { RfbReader } from "./rfb-reader.ts";
 
-// Hextile (RFB encoding 5). A rectangle is split into 16x16 tiles, left to right
-// and top to bottom; edge tiles are smaller. Each tile starts with a sub-encoding
-// byte. Background and foreground colours carry over between tiles of the same
-// rectangle until a tile specifies new ones.
-
 export const ENCODING_HEXTILE = 5;
 
 const TILE = 16;
@@ -16,10 +11,8 @@ const FOREGROUND_SPECIFIED = 4;
 const ANY_SUBRECTS = 8;
 const SUBRECTS_COLOURED = 16;
 
-type Pixel = Uint8Array; // 4 bytes, BGRX as sent on the wire
+type Pixel = Uint8Array;
 
-// Decodes one Hextile-encoded rectangle into the framebuffer. Bounds are checked
-// before reading the tile's payload, and sub-rectangles must lie inside their tile.
 export async function decodeHextile(
   reader: RfbReader,
   framebuffer: RfbFramebuffer,
@@ -67,7 +60,6 @@ export async function decodeHextile(
   }
 }
 
-// Splits a byte into high and low nibbles. With `plusOne`, each value is incremented.
 function nibbles(byte: Uint8Array, plusOne = 0): [number, number] {
   const b = byte[0]!;
   return [((b >> 4) & 0x0f) + plusOne, (b & 0x0f) + plusOne];

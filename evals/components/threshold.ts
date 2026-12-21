@@ -1,21 +1,13 @@
-// Threshold sweep for threshold-mode decisions. A live run records, per case and
-// config, the top candidate's probability and whether it lies in the labeled box.
-// Abstaining below a threshold is then applied offline, so one set of live calls
-// yields every threshold.
 import { isErrorReason, type CaseResult, type Expectation } from "./metrics.ts";
 
 export interface RawAnswer {
   readonly caseId: string;
   readonly split: "development" | "held_out";
   readonly expectedGrounded: boolean;
-  // Probability of the chosen candidate; null when the model produced no answer.
   readonly probability: number | null;
-  // Lead of the chosen candidate over the runner-up; null when unknown or single candidate.
   readonly margin: number | null;
   readonly inBox: boolean;
-  // Abstention reason when the call failed before an answer (perception or model failure).
   readonly failure: string | null;
-  // Diagnostics: the chosen candidate's label and any failure detail. Not used for scoring.
   readonly chosen: string | null;
   readonly detail: string | null;
   readonly latencyMs: number;
@@ -27,12 +19,10 @@ export interface RawAnswer {
 
 export const SWEEP_THRESHOLDS: readonly number[] = Array.from({ length: 19 }, (_, i) => Math.round((i + 1) * 5) / 100);
 
-// Applies a threshold to one raw answer and returns the case result it implies.
 export function applyThreshold(raw: RawAnswer, threshold: number, minMargin = 0): CaseResult {
   const expected: Expectation = raw.expectedGrounded ? { kind: "grounded", elementId: "in-box" } : { kind: "abstain", reason: "any" };
   let actual: Expectation;
   if (raw.failure !== null) {
-    // A failed call is an error; a code-level abstention (no candidates, too many) is a judgment.
     actual = isErrorReason(raw.failure) ? { kind: "error", reason: raw.failure } : { kind: "abstain", reason: raw.failure };
   } else if (raw.probability === null || raw.probability < threshold) {
     actual = { kind: "abstain", reason: "below_threshold" };
@@ -54,7 +44,6 @@ export function applyThreshold(raw: RawAnswer, threshold: number, minMargin = 0)
   };
 }
 
-// Decision accuracy for each sweep threshold over the given raw answers.
 export function sweep(raws: readonly RawAnswer[]): { threshold: number; accuracy: number }[] {
   return SWEEP_THRESHOLDS.map((threshold) => {
     const correct = raws.filter((raw) => {
@@ -67,8 +56,6 @@ export function sweep(raws: readonly RawAnswer[]): { threshold: number; accuracy
   });
 }
 
-// Picks the threshold with the highest development accuracy. Ties go to the higher
-// threshold, the more conservative choice, since a wrong grounding is the costlier error.
 export function chooseThreshold(raws: readonly RawAnswer[]): { threshold: number; accuracy: number } {
   const points = sweep(raws);
   let best = points[0]!;
@@ -92,7 +79,6 @@ function isCorrectAt(raw: RawAnswer, threshold: number, minMargin: number): bool
   return actual.kind === "abstain";
 }
 
-// Every (threshold, margin) pair with its accuracy over the given raw answers.
 export function sweepGrid(raws: readonly RawAnswer[]): Calibration[] {
   const grid: Calibration[] = [];
   for (const minMargin of SWEEP_MARGINS) {
@@ -104,9 +90,6 @@ export function sweepGrid(raws: readonly RawAnswer[]): Calibration[] {
   return grid;
 }
 
-// Highest development accuracy. Many pairs usually tie, and the edge of that plateau is
-// the least robust choice (a small shift in probabilities flips cases), so the pair
-// nearest the plateau's center is chosen. Distances are measured in grid steps.
 export function chooseCalibration(raws: readonly RawAnswer[]): Calibration {
   const grid = sweepGrid(raws);
   const bestAccuracy = Math.max(...grid.map((point) => point.accuracy));
