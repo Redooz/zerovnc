@@ -13,6 +13,7 @@ const CALL = (signal: AbortSignal, timeoutMs = 2000) => ({
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 function serve(handler: (req: Request) => Response | Promise<Response>): string {
+  server?.stop(true);
   server = Bun.serve({ port: 0, fetch: handler });
   return `http://localhost:${server.port}/api/v1`;
 }
@@ -118,5 +119,78 @@ describe("retryable classification", () => {
 
     const down = new OpenRouterClient(KEY, "http://localhost:1/api/v1");
     await expect(down.complete(CALL(new AbortController().signal))).rejects.toMatchObject({ kind: "provider", retryable: true });
+  });
+
+  test("treats 408 as retryable, falls back to requested model, parses cache token details, and rejects non-object body", async () => {
+    const base408 = serve(() => new Response("timeout", { status: 408 }));
+    await expect(new OpenRouterClient(KEY, base408).complete(CALL(new AbortController().signal))).rejects.toMatchObject({
+      kind: "provider",
+      retryable: true,
+    });
+    const okBase = serve(() =>
+      Response.json({
+        model: "",
+        choices: [{ finish_reason: "stop", message: { content: "ok" } }],
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 2,
+          prompt_tokens_details: { cached_tokens: 4, cache_write_tokens: 1 },
+          cost: Number.NaN,
+        },
+      }),
+    );
+    const reply = await new OpenRouterClient(KEY, okBase).complete(CALL(new AbortController().signal));
+    expect(reply).toMatchObject({
+      servedBy: "anthropic/claude-haiku-5.5",
+      finishReason: "stop",
+      cacheReadTokens: 4,
+      cacheWriteTokens: 1,
+      costUsd: null,
+    });
+    const badBase = serve(() => Response.json([1, 2, 3]));
+    await expect(new OpenRouterClient(KEY, badBase).complete(CALL(new AbortController().signal))).rejects.toThrow("provider body is not an object");
+    const nullMsg = serve(() => Response.json({ choices: [{ message: { content: "   " } }] }));
+    await expect(new OpenRouterClient(KEY, nullMsg).complete(CALL(new AbortController().signal))).rejects.toThrow("no text content");
+    const nullChoice = serve(() => Response.json({ choices: [] }));
+    await expect(new OpenRouterClient(KEY, nullChoice).complete(CALL(new AbortController().signal))).rejects.toThrow("no text content");
+
+    let ticks = 0;
+    const seenUrls: string[] = [];
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const fakeNow = () => (ticks += 100);
+    const custom = new OpenRouterClient(
+      KEY,
+      "https://api.example/v1///",
+      async (url, init) => {
+        seenUrls.push(url);
+        seenBodies.push(JSON.parse(String(init.body)));
+        return Response.json({
+          model: "m",
+          choices: [{ finish_reason: "stop", message: { content: "ok" } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 },
+        });
+      },
+      fakeNow,
+    );
+    const timed = await custom.complete(CALL(new AbortController().signal));
+    expect(timed.latencyMs).toBe(100);
+    expect(seenUrls[0]).toBe("https://api.example/v1/chat/completions");
+    expect(seenBodies[0]).toMatchObject({ temperature: 0, usage: { include: true } });
+
+    const timedTools = await custom.completeWithTools({
+      ...CALL(new AbortController().signal),
+      tools: [],
+    });
+    expect(timedTools.latencyMs).toBe(100);
+    expect(seenUrls[1]).toBe("https://api.example/v1/chat/completions");
+    expect(seenBodies[1]).toMatchObject({ tool_choice: "auto", usage: { include: true } });
+
+    const timedDecide = await new OpenRouterClient(
+      KEY,
+      "https://api.example/v1",
+      async () => Response.json({ model: "m", answers: {}, usage: { input_tokens: 1, output_tokens: 0, cost: 0 } }),
+      fakeNow,
+    ).decide({ model: "m", state: "s", questions: {}, signal: new AbortController().signal, timeoutMs: 1_000 });
+    expect(timedDecide.latencyMs).toBe(100);
   });
 });

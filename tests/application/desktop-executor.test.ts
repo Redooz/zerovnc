@@ -330,4 +330,94 @@ describe("desktop executor", () => {
     await batch;
     expect(session.events.filter((e) => e.kind === "pointer").at(-1)).toMatchObject({ buttons: 0 });
   });
+
+  test("scroll rejects zero/oversized/float deltas and sends wheel-up for negative delta", async () => {
+    const { session, executor } = setup();
+    const id = await observed(executor);
+    expect((await executor.run([{ kind: "scroll", delta: 0, observationId: id }]))[0]?.status).toBe("rejected");
+    expect((await executor.run([{ kind: "scroll", delta: 21, observationId: id }]))[0]?.status).toBe("rejected");
+    expect((await executor.run([{ kind: "scroll", delta: 1.5, observationId: id }]))[0]?.status).toBe("rejected");
+    expect((await executor.run([{ kind: "wait", ms: -1, observationId: id }]))[0]?.status).toBe("rejected");
+    expect((await executor.run([{ kind: "click", x: -1, y: 0, observationId: id }]))[0]?.status).toBe("rejected");
+    expect((await executor.run([{ kind: "click", x: 1.5, y: 0, observationId: id }]))[0]?.status).toBe("rejected");
+    expect((await executor.run([{ kind: "click", x: 0, y: H, observationId: id }]))[0]?.status).toBe("rejected");
+    const [up] = await executor.run([{ kind: "scroll", delta: -1, observationId: id }]);
+    expect(up?.status).toBe("executed");
+    expect(session.events.slice(-2)).toEqual([
+      { kind: "pointer", buttons: 8, x: 20, y: 15 },
+      { kind: "pointer", buttons: 0, x: 20, y: 15 },
+    ]);
+  });
+
+  test("reports exact failure reasons for stale observation, out-of-screen click, bad key/scroll/wait, and unexpected session error", async () => {
+    const { session, executor } = setup();
+    const [stale] = await executor.run([{ kind: "click", x: 1, y: 1, observationId: "unknown" }]);
+    expect(stale).toEqual({ kind: "click", status: "rejected", reason: "action refers to a stale or unknown observation" });
+    const id = await observed(executor);
+    expect((await executor.run([{ kind: "click", x: W, y: 0, observationId: id }]))[0]?.reason).toBe("click is outside the screen");
+    expect((await executor.run([{ kind: "key", key: "NoSuchKey", observationId: id }]))[0]?.reason).toBe("unrecognized key");
+    expect((await executor.run([{ kind: "scroll", delta: 99, observationId: id }]))[0]?.reason).toBe("scroll must be 1-20 steps");
+    expect((await executor.run([{ kind: "wait", ms: 99_999, observationId: id }]))[0]?.reason).toBe("wait must be 0-10000 ms");
+
+    session.pointer = async () => {
+      throw new Error("boom");
+    };
+    const [unexpected] = await executor.run([{ kind: "click", x: 1, y: 1, observationId: id }]);
+    expect(unexpected).toEqual({ kind: "click", status: "failed", reason: "unexpected executor error" });
+  });
+
+  test("records discarded action events and duration_ms when a batch aborts mid-way", async () => {
+    const { session } = setup();
+    const traceEvents: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    let t = 0;
+    const traced = new DesktopExecutor({
+      session,
+      clock: { now: () => new Date((t += 10)) },
+      ids: { next: () => "obs-t" },
+      screen: { width: W, height: H },
+      signal: new AbortController().signal,
+      timing: FAST,
+      trace: {
+        taskId: "t1",
+        recorder: {
+          record: (ev: { kind: string; payload: Record<string, unknown> }) => {
+            traceEvents.push(ev);
+            return "s";
+          },
+        } as never,
+      },
+    });
+    const id = (await traced.observe()).observationId;
+    expect(traced.latestScreenshot?.observationId).toBe(id);
+    session.failAt = 1;
+    await traced.run([
+      { kind: "click", x: 1, y: 1, observationId: id },
+      { kind: "wait", ms: 1, observationId: id },
+    ]);
+    const actionEvents = traceEvents.filter((e) => e.kind === "action");
+    expect(actionEvents[0]?.payload).toMatchObject({ action: "click", status: "failed", observation_id: id, duration_ms: 10 });
+    expect(actionEvents[1]?.payload).toMatchObject({ action: "wait", status: "discarded", reason: null, observation_id: null, duration_ms: 0 });
+    expect(traced.latestScreenshot?.observationId).toBe(id);
+  });
+
+  test("abortError preserves DesktopError reason, maps TimeoutError to timeout, and defaults unknown reasons", async () => {
+    const { abortError } = await import("../../src/domain/desktop/errors.ts");
+    const { TaskNotFoundError } = await import("../../src/application/usecases/errors.ts");
+    const c1 = new AbortController();
+    const timeout = new DesktopError("timeout", "limit");
+    c1.abort(timeout);
+    expect(abortError(c1.signal)).toBe(timeout);
+
+    const c2 = new AbortController();
+    c2.abort(new DOMException("timed out", "TimeoutError"));
+    expect(abortError(c2.signal)).toMatchObject({ kind: "timeout", message: "desktop operation timed out" });
+
+    const c3 = new AbortController();
+    c3.abort("string reason");
+    expect(abortError(c3.signal)).toMatchObject({ kind: "cancelled", message: "desktop operation cancelled" });
+
+    const notFound = new TaskNotFoundError("abc");
+    expect(notFound.name).toBe("TaskNotFoundError");
+    expect(notFound.message).toBe("Task abc not found");
+  });
 });

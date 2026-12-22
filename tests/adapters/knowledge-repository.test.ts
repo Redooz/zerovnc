@@ -1,8 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { openDatabase } from "../../src/adapters/outbound/sqlite/database.ts";
-import { SqliteKnowledgeRepository, MAX_NOTES_PER_APP, MAX_STEPS_PER_NOTE } from "../../src/adapters/outbound/sqlite/sqlite-knowledge-repository.ts";
+import { SqliteKnowledgeRepository, MAX_STEPS_PER_NOTE } from "../../src/adapters/outbound/sqlite/sqlite-knowledge-repository.ts";
 
-const db = () => openDatabase(":memory:");
+const databases: Array<ReturnType<typeof openDatabase>> = [];
+const db = () => {
+  const database = openDatabase(":memory:");
+  databases.push(database);
+  return database;
+};
+
+afterEach(() => {
+  while (databases.length > 0) databases.pop()?.close();
+});
 
 const save = (repo: SqliteKnowledgeRepository, steps: string[], over: { appKey?: string; screenKey?: string } = {}) =>
   repo.save({ appKey: over.appKey ?? "app-1", screenKey: over.screenKey ?? "screen-1", steps, taskId: "t1" });
@@ -70,10 +79,16 @@ describe("SqliteKnowledgeRepository", () => {
     new SqliteKnowledgeRepository(database);
     expect(() => new SqliteKnowledgeRepository(database)).not.toThrow();
     expect(database.query<{ version: number }, []>("SELECT COUNT(*) AS version FROM schema_migrations WHERE version = 3").get()?.version).toBe(1);
-    database.close();
   });
 
-  test("the cap constant matches the adapter default", () => {
-    expect(MAX_NOTES_PER_APP).toBe(5);
+  test("default repository retains at most five notes per app, newest first", async () => {
+    const repository = new SqliteKnowledgeRepository(db());
+    for (let i = 0; i < 7; i++) {
+      await save(repository, [`step-${i}`]);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const notes = await repository.forApp("app-1", 10);
+    expect(notes).toHaveLength(5);
+    expect(notes.map((n) => n.steps[0])).toEqual(["step-6", "step-5", "step-4", "step-3", "step-2"]);
   });
 });

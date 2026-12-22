@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { inflateSync } from "node:zlib";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -44,6 +44,18 @@ function recorderWith(repository: TraceRepository, secrets: string[] = []) {
     { repository, clock: { now: () => new Date("2026-10-10T12:00:00.000Z") }, ids: ids(), logger },
     secrets,
   );
+}
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  for (const dir of tempDirs) await rm(dir, { recursive: true, force: true });
+  tempDirs.length = 0;
+});
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
 }
 
 describe("redaction", () => {
@@ -149,8 +161,16 @@ describe("screenshot artifacts", () => {
     expect([...inflateSync(idat)]).toEqual([0, 255, 0, 0, 255, 0, 255, 0, 255]);
   });
 
+  test("PNG rejects a buffer whose length does not match dimensions and includes a valid IHDR CRC", () => {
+    expect(() => encodeRgbaPng(2, 1, new Uint8Array(7))).toThrow("RGBA buffer does not match PNG dimensions");
+    const png = encodeRgbaPng(2, 1, shot.rgba);
+    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    expect(String.fromCharCode(...png.subarray(12, 16))).toBe("IHDR");
+    expect(view.getUint32(29)).toBe(Bun.hash.crc32(png.subarray(12, 29)));
+  });
+
   test("file store names artifacts by content hash and writes the exact PNG", async () => {
-    const root = await mkdtemp(join(tmpdir(), "artifacts-"));
+    const root = await makeTempDir("artifacts-");
     const store = new FileArtifactStore(root);
     const stored = await store.storeScreenshot({ taskId: TASK, screenshot: shot });
     const png = encodeRgbaPng(2, 1, shot.rgba);
@@ -164,7 +184,7 @@ describe("executor tracing", () => {
   test("records observations with artifact hashes and one event per action", async () => {
     const repository = new MemoryTraceRepository();
     const recorder = recorderWith(repository);
-    const root = await mkdtemp(join(tmpdir(), "trace-exec-"));
+    const root = await makeTempDir("trace-exec-");
     const session: DesktopSession = {
       screen: { width: 4, height: 4 },
       async capture(input) {
@@ -298,5 +318,13 @@ describe("timeline", () => {
       },
     ]);
     expect(lines).toEqual(['12:00:01.250  action             [s1] {"status":"executed"}']);
+    const emptyAndObs = formatTimeline([
+      { taskId: TASK, spanId: "s0", parentSpanId: null, kind: "task_received", at: new Date("2026-10-10T12:00:00.000Z"), payload: {} },
+      { taskId: TASK, spanId: "s2", parentSpanId: null, kind: "observation", at: new Date("2026-10-10T12:00:02.000Z"), payload: { artifact_ref: "a.png" } },
+      { taskId: TASK, spanId: "s3", parentSpanId: null, kind: "observation", at: new Date("2026-10-10T12:00:03.000Z"), payload: { artifact_ref: null } },
+    ]);
+    expect(emptyAndObs[0]).toBe("12:00:00.000  task_received      [s0]");
+    expect(emptyAndObs[1]).not.toContain("screenshot missing");
+    expect(emptyAndObs[2]).toContain("<- screenshot missing");
   });
 });

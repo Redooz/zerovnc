@@ -22,12 +22,17 @@ interface FakeOptions {
 }
 
 const CHALLENGE = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+const EXPECTED_AUTH_RESPONSES: Readonly<Record<string, Uint8Array>> = {
+  secret: Uint8Array.from(Buffer.from("f673f0480e266b44506989354479bd95", "hex")),
+  secret12: Uint8Array.from(Buffer.from("b53a259a8018b6e21dd2dfda721fd72d", "hex")),
+};
 const PIXEL_FORMAT = Uint8Array.of(32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0);
 
 class FakeRfbServer {
   readonly reader = new RfbReader();
   readonly requests: UpdateRequest[] = [];
   readonly inputs: Uint8Array[] = [];
+  readonly encodings: number[][] = [];
   readonly transport: ByteTransport;
   private pending = new Uint8Array(0);
   private stage: "version" | "security" | "response" | "clientInit" | "messages" | "done" = "version";
@@ -64,7 +69,10 @@ class FakeRfbServer {
         case "response": {
           if (this.pending.length < 16) return;
           const response = this.consume(16);
-          const expected = vncAuthResponse(this.options.serverPassword, CHALLENGE);
+          const expected = EXPECTED_AUTH_RESPONSES[this.options.serverPassword];
+          if (expected === undefined) {
+            throw new Error(`no independent RFC 6143 vector for password "${this.options.serverPassword}"`);
+          }
           if (equal(response, expected)) {
             this.emit(u32(0));
             this.stage = "clientInit";
@@ -98,6 +106,13 @@ class FakeRfbServer {
           if (this.pending.length < size) return;
           const message = this.consume(size);
           if (type === 4 || type === 5) this.inputs.push(message);
+          if (type === 2) {
+            const v = new DataView(message.buffer, message.byteOffset, message.byteLength);
+            const count = v.getUint16(2);
+            const list: number[] = [];
+            for (let i = 0; i < count; i++) list.push(v.getInt32(4 + i * 4, false));
+            this.encodings.push(list);
+          }
           if (type === 3) {
             const v = new DataView(message.buffer, message.byteOffset, message.byteLength);
             const request: UpdateRequest = {
@@ -201,6 +216,20 @@ async function errorOf(promise: Promise<unknown>): Promise<DesktopError> {
   }
   throw new Error("expected a DesktopError");
 }
+
+describe("vncAuthResponse RFC 6143 vectors", () => {
+  test("matches independent OpenSSL DES vectors and truncates passwords to 8 bytes", () => {
+    expect(Buffer.from(vncAuthResponse("secret", CHALLENGE)).toString("hex")).toBe(
+      "f673f0480e266b44506989354479bd95",
+    );
+    expect(Buffer.from(vncAuthResponse("secret12EXTRA", CHALLENGE)).toString("hex")).toBe(
+      "b53a259a8018b6e21dd2dfda721fd72d",
+    );
+    expect(Buffer.from(vncAuthResponse("secret12", CHALLENGE)).toString("hex")).toBe(
+      "b53a259a8018b6e21dd2dfda721fd72d",
+    );
+  });
+});
 
 describe("RFB connection", () => {
   test("authenticates and captures a full frame as RGBA", async () => {
@@ -408,6 +437,23 @@ describe("RFB framebuffer", () => {
     framebuffer.copy(0, 1, 2, 2, 0, 0);
     expect(framebuffer.snapshot()).toEqual(expectedRgba([0, 1, 0, 1, 2, 3]));
   });
+
+  test("rejects invalid dimensions and out-of-bounds rectangles, and fills pixels in RGBA order", () => {
+    expect(() => new RfbFramebuffer(0, 2)).toThrow(DesktopError);
+    expect(() => new RfbFramebuffer(2, -1)).toThrow(DesktopError);
+    expect(() => new RfbFramebuffer(1.5, 2)).toThrow(DesktopError);
+    const fb = new RfbFramebuffer(3, 2);
+    expect(() => fb.assertRect(-1, 0, 1, 1)).toThrow(DesktopError);
+    expect(() => fb.assertRect(0, -1, 1, 1)).toThrow(DesktopError);
+    expect(() => fb.assertRect(0, 0, -1, 1)).toThrow(DesktopError);
+    expect(() => fb.assertRect(0, 0, 1, -1)).toThrow(DesktopError);
+    expect(() => fb.assertRect(0, 2, 1, 1)).toThrow(DesktopError);
+    fb.fill(1, 0, 2, 1, Uint8Array.of(3, 2, 1, 0));
+    const snap = fb.snapshot();
+    expect([...snap.subarray(4, 8)]).toEqual([1, 2, 3, 255]);
+    expect([...snap.subarray(8, 12)]).toEqual([1, 2, 3, 255]);
+    expect([...snap.subarray(0, 4)]).toEqual([0, 0, 0, 255]);
+  });
 });
 
 describe("RFB Hextile", () => {
@@ -507,5 +553,121 @@ describe("RFB Hextile", () => {
     });
     expect(connection.bytesReceived).toBeGreaterThan(0);
     connection.close();
+  });
+});
+
+describe("RFB handshake and protocol edge cases", () => {
+  test("rejects non-RFB greeting, zero security types, unsupported security, and oversized desktop name", async () => {
+    const badVersion = new RfbReader();
+    badVersion.push(new TextEncoder().encode("HTTP/1.1 200"));
+    expect((await errorOf(RfbConnection.establish({ transport: { send() {}, close() {} }, reader: badVersion, password: "x", signal: signal() }))).kind).toBe("protocol_error");
+
+    const noSec = new RfbReader();
+    noSec.push(concat(new TextEncoder().encode("RFB 003.008\n"), Uint8Array.of(0), u32(3), new TextEncoder().encode("bye")));
+    const noSecErr = await errorOf(RfbConnection.establish({ transport: { send() {}, close() {} }, reader: noSec, password: "x", signal: signal() }));
+    expect(noSecErr.kind).toBe("authentication_failed");
+    expect(noSecErr.message).toBe("bye");
+
+    const badSec = new RfbReader();
+    badSec.push(concat(new TextEncoder().encode("RFB 003.008\n"), Uint8Array.of(1, 99)));
+    expect((await errorOf(RfbConnection.establish({ transport: { send() {}, close() {} }, reader: badSec, password: "x", signal: signal() }))).kind).toBe("authentication_failed");
+
+    const noneSec = new RfbReader();
+    const sent: Uint8Array[] = [];
+    const name = new TextEncoder().encode("ok");
+    noneSec.push(concat(
+      new TextEncoder().encode("RFB 003.008\n"),
+      Uint8Array.of(1, 1),
+      u32(0),
+      u16(2),
+      u16(2),
+      PIXEL_FORMAT,
+      u32(name.length),
+      name,
+    ));
+    const conn = await RfbConnection.establish({ transport: { send: (d) => sent.push(d), close() {} }, reader: noneSec, password: "", signal: signal() });
+    expect([...sent[1]!]).toEqual([1]);
+    conn.close();
+
+    const longName = new RfbReader();
+    longName.push(concat(
+      new TextEncoder().encode("RFB 003.008\n"),
+      Uint8Array.of(1, 1),
+      u32(0),
+      u16(2),
+      u16(2),
+      PIXEL_FORMAT,
+      u32(5000),
+    ));
+    expect((await errorOf(RfbConnection.establish({ transport: { send() {}, close() {} }, reader: longName, password: "", signal: signal() }))).kind).toBe("protocol_error");
+  });
+
+  test("ignores Bell, ColourMap, and CutText messages and rejects oversized CutText, unknown type, and bad encoding", async () => {
+    const server = new FakeRfbServer({
+      serverPassword: "secret",
+      width: 2,
+      height: 2,
+      respond: () =>
+        concat(
+          Uint8Array.of(2),
+          Uint8Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
+          Uint8Array.of(3, 0, 0, 0),
+          u32(2),
+          new TextEncoder().encode("hi"),
+          update(rect(0, 0, 2, 2, 0, bgrxBytes([1, 2, 3, 4]))),
+        ),
+    });
+    const conn = await establish(server, "secret");
+    await conn.refresh(signal());
+    expect(conn.frameRevision).toBe(1);
+    conn.close();
+
+    const badType = new FakeRfbServer({ serverPassword: "secret", width: 2, height: 2, respond: () => Uint8Array.of(99) });
+    const badTypeConn = await establish(badType, "secret");
+    expect((await errorOf(badTypeConn.refresh(signal()))).kind).toBe("protocol_error");
+    badTypeConn.close();
+
+    const badEnc = new FakeRfbServer({ serverPassword: "secret", width: 2, height: 2, respond: () => update(rect(0, 0, 2, 2, 777, new Uint8Array(0))) });
+    const badEncConn = await establish(badEnc, "secret");
+    expect((await errorOf(badEncConn.refresh(signal()))).kind).toBe("protocol_error");
+    badEncConn.close();
+
+    const bigCut = new FakeRfbServer({ serverPassword: "secret", width: 2, height: 2, respond: () => concat(Uint8Array.of(3, 0, 0, 0), u32(4096 * 64 + 1)) });
+    const bigCutConn = await establish(bigCut, "secret");
+    expect((await errorOf(bigCutConn.refresh(signal()))).kind).toBe("protocol_error");
+    bigCutConn.close();
+  });
+
+  test("rejects invalid pointer button masks and invalid keysyms", async () => {
+    const server = new FakeRfbServer({ serverPassword: "secret", width: 2, height: 2 });
+    const conn = await establish(server, "secret");
+    expect(() => conn.pointer(0, 0, 0)).not.toThrow();
+    expect(() => conn.pointer(255, 1, 1)).not.toThrow();
+    expect(() => conn.pointer(0, 1.5, 0)).toThrow(/pointer position/);
+    expect(() => conn.pointer(0, 0, -1)).toThrow(/pointer position/);
+    expect(() => conn.pointer(0, 0, 2)).toThrow(/pointer position/);
+    expect(() => conn.pointer(-1, 0, 0)).toThrow(/button mask/);
+    expect(() => conn.pointer(256, 0, 0)).toThrow(/button mask/);
+    expect(() => conn.key(true, 0)).not.toThrow();
+    expect(() => conn.key(true, 0xffffffff)).not.toThrow();
+    expect(() => conn.key(true, -1)).toThrow(/keysym/);
+    expect(() => conn.key(true, 0x1_0000_0000)).toThrow(/keysym/);
+    conn.close();
+    conn.close();
+
+    expect(server.encodings).toEqual([[0, 1]]);
+
+    const yOverflow = concat(
+      Uint8Array.of(2 | 8),
+      Uint8Array.of(0, 0, 0, 0),
+      Uint8Array.of(1),
+      Uint8Array.of(0x0f, 0x0f),
+    );
+    const yConn = await establish(
+      new FakeRfbServer({ serverPassword: "secret", width: 16, height: 16, respond: () => update(rect(0, 0, 16, 16, 5, yOverflow)) }),
+      "secret",
+    );
+    expect((await errorOf(yConn.refresh(signal()))).kind).toBe("protocol_error");
+    yConn.close();
   });
 });

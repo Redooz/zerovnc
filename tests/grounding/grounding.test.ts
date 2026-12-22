@@ -253,4 +253,357 @@ describe("threshold abstention with margin", () => {
     const service = new GroundingService({ primary, fallback: primary, timeoutMs: 1000, abstention: { mode: "threshold", threshold: 0.7 } });
     expect(await service.selectControl({ observation: twoSaves, intent: "Guardar", signal: signal() })).toMatchObject({ reason: "below_threshold" });
   });
+
+  test("v2 template uses bare label or caption, and duplicate labels abstain as ambiguous_duplicate", async () => {
+    const labeled = createObservation({
+      id: "obs-v2",
+      taskId: "t1",
+      capturedAt: new Date(0),
+      width: 400,
+      height: 200,
+      frameRevision: 1,
+      screenshotRef: null,
+      elements: [
+        el("lbl", "text", "Total"),
+        el("f1", "text_field", "", { box: { x: 100, y: 10, w: 80, h: 30 } }),
+        el("b1", "button", "Save"),
+        el("b2", "button", "Save", { box: { x: 200, y: 10, w: 80, h: 30 } }),
+      ],
+      relations: [{ kind: "labels", from: "lbl", to: "f1" }],
+    });
+    const fieldModel = new FakeDecision("jev", () => ({
+      kind: "choice",
+      questionId: "select-field",
+      selected: "f1",
+      probabilities: { f1: 1, none: 0, insufficient_evidence: 0 },
+      confidence: 1,
+      evidenceIds: ["f1"],
+    }));
+    const v2 = new GroundingService({ primary: fieldModel, fallback: fieldModel, timeoutMs: 1000, template: "v2" });
+    const fieldOut = await v2.selectField({ observation: labeled, intent: "Total", signal: signal() });
+    expect(fieldOut).toMatchObject({ status: "grounded", value: { id: "f1" } });
+    const q = fieldModel.requests[0]?.question;
+    expect(q?.kind === "choice" ? q.options[0]?.label : "").toBe("Total");
+
+    const dupModel = new FakeDecision("jev", () => choice("b1", ["b1", "b2", "none", "insufficient_evidence"]));
+    const dupService = new GroundingService({ primary: dupModel, fallback: dupModel, timeoutMs: 1000, template: "v2" });
+    expect(await dupService.selectControl({ observation: labeled, intent: "Save", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "ambiguous_duplicate",
+    });
+  });
+
+  test("empty identity abstains and scoreTransition handles model failure and invalid answer kind", async () => {
+    const empty = new GroundingService({
+      primary: new FakeDecision("jev", () => new ModelCallError("provider", "502")),
+      fallback: new FakeDecision("luna", () => new ModelCallError("provider", "502")),
+      timeoutMs: 1000,
+    });
+    expect(empty.matchUniqueRecord({ observation: SAVE_SCREEN, identity: "   " })).toMatchObject({
+      status: "abstained",
+      reason: "no_match",
+    });
+    expect(await empty.scoreTransition({ observation: SAVE_SCREEN, expectation: "x", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "model_failed",
+    });
+
+    const wrongKind = new GroundingService({
+      primary: new FakeDecision("jev", () => ({
+        kind: "boolean",
+        questionId: "transition-support",
+        answer: "yes",
+        probabilityYes: 0.9,
+        confidence: 0.9,
+        evidenceIds: [],
+      })),
+      fallback: new FakeDecision("luna", () => new ModelCallError("provider", "502")),
+      timeoutMs: 1000,
+    });
+    expect(await wrongKind.scoreTransition({ observation: SAVE_SCREEN, expectation: "x", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "invalid_answer",
+    });
+
+    const wrongKindChoice = new GroundingService({
+      primary: new FakeDecision("jev", () => ({
+        kind: "boolean",
+        questionId: "select-control",
+        answer: "yes",
+        probabilityYes: 0.9,
+        confidence: 0.9,
+        evidenceIds: [],
+      })),
+      fallback: new FakeDecision("luna", () => new ModelCallError("provider", "502")),
+      timeoutMs: 1000,
+    });
+    expect(await wrongKindChoice.selectControl({ observation: SAVE_SCREEN, intent: "Guardar", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "invalid_answer",
+    });
+
+    const missingProb = new GroundingService({
+      primary: new FakeDecision("jev", () => ({
+        kind: "choice",
+        questionId: "select-control",
+        selected: "e2",
+        probabilities: { e1: 1 },
+        confidence: 0.9,
+        evidenceIds: [],
+      })),
+      fallback: new FakeDecision("luna", () => new ModelCallError("provider", "502")),
+      timeoutMs: 1000,
+      abstention: { mode: "threshold", threshold: 0.5 },
+    });
+    expect(await missingProb.selectControl({ observation: SAVE_SCREEN, intent: "Guardar", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "invalid_answer",
+    });
+
+    const observed: Array<Record<string, unknown>> = [];
+    const withObs = new GroundingService({
+      primary: new FakeDecision("jev", () => choice("e2", ["e1", "e2", "none", "insufficient_evidence"])),
+      fallback: new FakeDecision("luna", () => new ModelCallError("provider", "502")),
+      timeoutMs: 1000,
+      observe: (ev) => observed.push(ev as unknown as Record<string, unknown>),
+    });
+    const grounded = await withObs.selectControl({ observation: SAVE_SCREEN, intent: "Guardar", signal: signal() });
+    expect(grounded.status).toBe("grounded");
+    expect(observed[0]).toMatchObject({ role: "decision", outcome: "ok", servedBy: "jev", promptVersion: "decision.v1", failure: null });
+
+    const tooManyEv = observation(Array.from({ length: 85 }, (_, i) => el(`t${i}`, "text", `T${i}`)));
+    const scorePrimary = new FakeDecision("jev", () => ({
+      kind: "score",
+      questionId: "transition-support",
+      level: "supported",
+      probabilities: { supported: 0.9, partial: 0.05, not_supported: 0.03, insufficient_evidence: 0.02 },
+      confidence: 0.9,
+      evidenceIds: [],
+    }));
+    const scoreSvc = new GroundingService({ primary: scorePrimary, fallback: scorePrimary, timeoutMs: 1000 });
+    await scoreSvc.scoreTransition({ observation: tooManyEv, expectation: "x", signal: signal() });
+    expect(scorePrimary.requests[0]?.evidence).toHaveLength(80);
+  });
+
+  test("GroundingService formats captions, disabled, values, and v1/v2 templates in choice requests", async () => {
+    const obs = createObservation({
+      id: "fmt",
+      taskId: "t1",
+      capturedAt: new Date(0),
+      width: 400,
+      height: 200,
+      frameRevision: 1,
+      screenshotRef: null,
+      elements: [
+        el("l1", "text", "   "),
+        el("f1", "text_field", "", { value: { state: "text", text: "abc" }, disabled: true }),
+        el("f2", "text_field", "Name", { value: { state: "empty" } }),
+        el("l2", "text", "Caption"),
+        el("f3", "text_field", "", { value: { state: "not_applicable" } }),
+      ],
+      relations: [
+        { kind: "labels", from: "l1", to: "f1" },
+        { kind: "labels", from: "l2", to: "f3" },
+      ],
+    });
+    const v1Model = new FakeDecision("jev", () => choice("f3", ["f1", "f2", "f3", "none", "insufficient_evidence"]));
+    await new GroundingService({ primary: v1Model, fallback: v1Model, timeoutMs: 1000, template: "v1" }).selectField({
+      observation: obs,
+      intent: "Caption",
+      signal: signal(),
+    });
+    const v1Q = v1Model.requests[0]!.question;
+    expect(v1Q.kind).toBe("choice");
+    if (v1Q.kind === "choice") {
+      expect(v1Q.options.find((o) => o.id === "f1")?.label).not.toContain("captioned");
+      expect(v1Q.options.find((o) => o.id === "f3")?.label).toContain('captioned "Caption"');
+      expect(v1Q.options.find((o) => o.id === "insufficient_evidence")?.label).toBe("insufficient evidence");
+    }
+    expect(v1Model.requests[0]!.evidence.find((e) => e.id === "f1")?.text).toContain('text_field "" (value "abc", disabled)');
+    expect(v1Model.requests[0]!.evidence.find((e) => e.id === "f2")?.text).toContain('text_field "Name" (value empty)');
+
+    const v2Model = new FakeDecision("jev", () => choice("f3", ["f1", "f2", "f3", "none", "insufficient_evidence"]));
+    await new GroundingService({ primary: v2Model, fallback: v2Model, timeoutMs: 1000, template: "v2" }).selectField({
+      observation: obs,
+      intent: "Caption",
+      signal: signal(),
+    });
+    const v2Q = v2Model.requests[0]!.question;
+    expect(v2Q.kind).toBe("choice");
+    if (v2Q.kind === "choice") {
+      expect(v2Q.options.find((o) => o.id === "f1")?.label).toContain('text_field ""');
+      expect(v2Q.options.find((o) => o.id === "f2")?.label).toBe("Name");
+      expect(v2Q.options.find((o) => o.id === "f3")?.label).toBe("Caption");
+      expect(v2Q.options.find((o) => o.id === "insufficient_evidence")?.label).toContain("none of the candidates");
+    }
+
+    const diacriticsObs = observation([el("r1", "table_row", "  ÁéÍ   óú ")]);
+    expect(
+      new GroundingService({ primary: v1Model, fallback: v1Model, timeoutMs: 1000 }).matchUniqueRecord({
+        observation: diacriticsObs,
+        identity: "aei ou",
+      }).status,
+    ).toBe("grounded");
+  });
+
+  test("allows exactly MAX_CHOICE_CANDIDATES, emits failure telemetry, and rethrows unexpected errors", async () => {
+    const exact = observation(Array.from({ length: MAX_CHOICE_CANDIDATES }, (_, i) => el(`b${i}`, "button", `B${i}`)));
+    const okPrimary = new FakeDecision("jev", (r) => choice("b0", r.question.kind === "choice" ? r.question.options.map((o) => o.id) : []));
+    const okSvc = new GroundingService({ primary: okPrimary, fallback: okPrimary, timeoutMs: 1000 });
+    expect((await okSvc.selectControl({ observation: exact, intent: "B0", signal: signal() })).status).toBe("grounded");
+
+    const failures: Array<Record<string, unknown>> = [];
+    const failPrimary = new FakeDecision("jev", () => new ModelCallError("timeout", "slow"));
+    const failSvc = new GroundingService({
+      primary: failPrimary,
+      fallback: failPrimary,
+      timeoutMs: 1000,
+      observe: (ev) => failures.push(ev as unknown as Record<string, unknown>),
+    });
+    expect(await failSvc.selectControl({ observation: SAVE_SCREEN, intent: "Guardar", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "model_failed",
+    });
+    expect(failures[0]).toMatchObject({ outcome: "failed", failure: "timeout", servedBy: null, promptVersion: null });
+
+    const invalidPrimary = new FakeDecision("jev", () => ({
+      kind: "choice",
+      questionId: "wrong-id",
+      selected: "e1",
+      probabilities: { e1: 1 },
+      confidence: 1,
+      evidenceIds: [],
+    }));
+    const invalidSvc = new GroundingService({
+      primary: invalidPrimary,
+      fallback: invalidPrimary,
+      timeoutMs: 1000,
+      observe: (ev) => failures.push(ev as unknown as Record<string, unknown>),
+    });
+    expect(await invalidSvc.selectControl({ observation: SAVE_SCREEN, intent: "Guardar", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "invalid_answer",
+    });
+    expect(failures[1]).toMatchObject({ outcome: "failed", failure: "invalid_answer" });
+
+    const crashPrimary = new FakeDecision("jev", () => new RangeError("unexpected"));
+    const crashSvc = new GroundingService({ primary: crashPrimary, fallback: crashPrimary, timeoutMs: 1000 });
+    await expect(crashSvc.selectControl({ observation: SAVE_SCREEN, intent: "Guardar", signal: signal() })).rejects.toThrow("unexpected");
+
+    const mixedKinds = observation([
+      el("btn", "button", "Btn"),
+      el("lnk", "link", "Lnk"),
+      el("tab", "tab", "Tab"),
+      el("mnu", "menu_item", "Mnu"),
+      el("ico", "icon_button", "Ico"),
+      el("chk", "checkbox", "Chk"),
+      el("drp", "dropdown", "Drp"),
+      el("txt", "text_field", "Txt"),
+      el("dat", "date_field", "Dat"),
+      el("lbl", "text", "Lbl"),
+    ]);
+    const controlModel = new FakeDecision("jev", (r) => choice("btn", r.question.kind === "choice" ? r.question.options.map((o) => o.id) : []));
+    await new GroundingService({ primary: controlModel, fallback: controlModel, timeoutMs: 1000 }).selectControl({
+      observation: mixedKinds,
+      intent: "Btn",
+      signal: signal(),
+    });
+    expect(controlModel.requests[0]!.evidence.map((e) => e.id)).toEqual(["btn", "lnk", "tab", "mnu", "ico", "chk", "drp"]);
+    const fieldModel = new FakeDecision("jev", (r) => choice("txt", r.question.kind === "choice" ? r.question.options.map((o) => o.id) : []));
+    await new GroundingService({ primary: fieldModel, fallback: fieldModel, timeoutMs: 1000 }).selectField({
+      observation: mixedKinds,
+      intent: "Txt",
+      signal: signal(),
+    });
+    expect(fieldModel.requests[0]!.evidence.map((e) => e.id)).toEqual(["chk", "drp", "txt", "dat"]);
+
+    const noFields = new GroundingService({ primary: okPrimary, fallback: okPrimary, timeoutMs: 1000 });
+    expect(await noFields.selectField({ observation: observation([el("t", "text", "Hi")]), intent: "x", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "no_candidates",
+      detail: "no visible field candidates",
+    });
+    expect(await noFields.selectControl({ observation: observation([el("t", "text", "Hi")]), intent: "x", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "no_candidates",
+      detail: "no visible control candidates",
+    });
+    const tooMany = observation(Array.from({ length: MAX_CHOICE_CANDIDATES + 1 }, (_, i) => el(`b${i}`, "button", `B${i}`)));
+    expect(await noFields.selectControl({ observation: tooMany, intent: "x", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "too_many_candidates",
+      detail: `${MAX_CHOICE_CANDIDATES + 1} candidates exceed the limit`,
+    });
+    const dupRow = observation([el("r1", "table_row", "Ana"), el("r2", "table_row", "Ana")]);
+    expect(noFields.matchUniqueRecord({ observation: dupRow, identity: "Ana" })).toMatchObject({
+      status: "abstained",
+      reason: "ambiguous",
+      detail: "2 visible rows match",
+    });
+    expect(noFields.matchUniqueRecord({ observation: SAVE_SCREEN, identity: "Nobody" })).toMatchObject({
+      status: "abstained",
+      reason: "no_match",
+      detail: "no visible row matches",
+    });
+    expect(noFields.matchUniqueRecord({ observation: SAVE_SCREEN, identity: "   " })).toMatchObject({
+      status: "abstained",
+      reason: "no_match",
+      detail: "identity is empty",
+    });
+    const missingEl = new GroundingService({
+      primary: new FakeDecision("jev", () => ({
+        kind: "choice",
+        questionId: "select-control",
+        selected: "e99",
+        probabilities: { e1: 0.1, e2: 0.9, none: 0, insufficient_evidence: 0 },
+        confidence: 0.9,
+        evidenceIds: [],
+      })),
+      fallback: new FakeDecision("jev", () => new ModelCallError("provider", "502")),
+      timeoutMs: 1000,
+    });
+    expect(await missingEl.selectControl({ observation: SAVE_SCREEN, intent: "x", signal: signal() })).toMatchObject({
+      status: "abstained",
+      reason: "invalid_answer",
+    });
+    const noneAns = new FakeDecision("jev", () => choice("none", ["e1", "e2", "none", "insufficient_evidence"]));
+    expect(await new GroundingService({ primary: noneAns, fallback: noneAns, timeoutMs: 1000 }).selectControl({ observation: SAVE_SCREEN, intent: "x", signal: signal() })).toMatchObject({
+      reason: "no_match",
+      detail: "no candidate matches the control",
+    });
+    const unsureAns = new FakeDecision("jev", () => choice("insufficient_evidence", ["e1", "e2", "none", "insufficient_evidence"]));
+    expect(await new GroundingService({ primary: unsureAns, fallback: unsureAns, timeoutMs: 1000 }).selectControl({ observation: SAVE_SCREEN, intent: "x", signal: signal() })).toMatchObject({
+      reason: "insufficient_evidence",
+      detail: "model could not choose a control",
+    });
+    const threshLow = new FakeDecision("jev", () => ({
+      kind: "choice",
+      questionId: "select-control",
+      selected: "e2",
+      probabilities: { e1: 0.4, e2: 0.6 },
+      confidence: 0.6,
+      evidenceIds: [],
+    }));
+    expect(await new GroundingService({ primary: threshLow, fallback: threshLow, timeoutMs: 1000, abstention: { mode: "threshold", threshold: 0.8 } }).selectControl({ observation: SAVE_SCREEN, intent: "x", signal: signal() })).toMatchObject({
+      reason: "below_threshold",
+      detail: "top probability 0.6 below 0.8",
+    });
+    expect(await new GroundingService({ primary: threshLow, fallback: threshLow, timeoutMs: 1000, abstention: { mode: "threshold", threshold: 0.5, minMargin: 0.5 } }).selectControl({ observation: SAVE_SCREEN, intent: "x", signal: signal() })).toMatchObject({
+      reason: "ambiguous_margin",
+      detail: "margin 0.20 below 0.5",
+    });
+    const threshExact = new FakeDecision("jev", () => ({
+      kind: "choice",
+      questionId: "select-control",
+      selected: "e2",
+      probabilities: { e1: 0.25, e2: 0.75 },
+      confidence: 0.75,
+      evidenceIds: [],
+    }));
+    expect(await new GroundingService({ primary: threshExact, fallback: threshExact, timeoutMs: 1000, abstention: { mode: "threshold", threshold: 0.75, minMargin: 0.5 } }).selectControl({ observation: SAVE_SCREEN, intent: "x", signal: signal() })).toMatchObject({
+      status: "grounded",
+      probability: 0.75,
+      margin: 0.5,
+    });
+  });
 });

@@ -107,6 +107,10 @@ describe("authentication", () => {
   test("every endpoint requires the bearer token", async () => {
     expect((await call(app, "/health", {}, null)).status).toBe(401);
     expect((await call(app, "/health", {}, "wrong-token-value-xxxx")).status).toBe(401);
+    const sameLengthWrong = `${TOKEN.slice(0, -1)}g`;
+    expect(sameLengthWrong.length).toBe(TOKEN.length);
+    expect((await call(app, "/health", {}, sameLengthWrong)).status).toBe(401);
+    expect((await app.fetch(new Request(`${BASE}/health`, { headers: { authorization: `Basic ${TOKEN}` } }))).status).toBe(401);
     expect((await post(app, validBody, null)).status).toBe(401);
     expect((await call(app, "/tasks/abc", {}, null)).status).toBe(401);
   });
@@ -152,8 +156,20 @@ describe("POST /tasks", () => {
     expect(oversized.status).toBe(413);
   });
 
-  test("GET /tasks is not allowed", async () => {
+  test("rejects content-length header above 64KB before reading the body", async () => {
+    const response = await call(app, "/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "70000" },
+      body: "{}",
+    });
+    expect(response.status).toBe(413);
+  });
+
+  test("GET /tasks is not allowed, POST /tasks/:id is not allowed, and trailing slash is normalized", async () => {
     expect((await call(app, "/tasks")).status).toBe(405);
+    expect((await call(app, "/tasks/some-id", { method: "POST" })).status).toBe(405);
+    expect((await call(app, "/health///")).status).toBe(200);
+    expect((await call(app, "/")).status).toBe(404);
   });
 });
 
@@ -177,6 +193,53 @@ describe("GET /tasks/{id}", () => {
 
   test("unknown paths return 404", async () => {
     expect((await call(app, "/nope")).status).toBe(404);
+  });
+
+  test("unexpected repository errors return 500 without leaking error details", async () => {
+    const { createRouter } = await import("../../src/adapters/inbound/http/router.ts");
+    const router = createRouter({
+      bearerToken: TOKEN,
+      logger: silentLogger,
+      submitTask: { execute: async () => { throw new Error("boom"); } } as never,
+      tasks: {
+        save: async () => {},
+        findInProgress: async () => [],
+        findById: async () => { throw new Error(`db leaked ${DESKTOP_PASSWORD}`); },
+      },
+    });
+    const response = await router(
+      new Request(`${BASE}/tasks/t1`, { headers: { authorization: `Bearer ${TOKEN}` } }),
+    );
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain(DESKTOP_PASSWORD);
+  });
+
+  test("SubmitTask rolls back a task to failed with NOT_STARTED_SUMMARY when starting throws", async () => {
+    const { SubmitTask, NOT_STARTED_SUMMARY } = await import("../../src/application/usecases/submit-task.ts");
+    const { openDatabase } = await import("../../src/adapters/outbound/sqlite/database.ts");
+    const { SqliteTaskRepository } = await import("../../src/adapters/outbound/sqlite/sqlite-task-repository.ts");
+    const db = openDatabase(":memory:");
+    try {
+      const repo = new SqliteTaskRepository(db);
+      const submit = new SubmitTask({
+        repository: repo,
+        clock,
+        ids: { next: () => "rb-1" },
+        timeoutMs: 60_000,
+        scheduler: {
+          schedule: () => {
+            throw new Error("queue unavailable");
+          },
+          stop: async () => {},
+        },
+      });
+      await expect(submit.execute({ instruction: "Do X", desktop: validBody.desktop })).rejects.toThrow("queue unavailable");
+      const stored = await repo.findById("rb-1");
+      expect(stored?.status).toBe("failed");
+      expect(stored?.summary).toBe(NOT_STARTED_SUMMARY);
+    } finally {
+      db.close();
+    }
   });
 });
 

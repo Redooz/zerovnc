@@ -50,6 +50,31 @@ describe("question definitions", () => {
     const dup = { ...choice, options: [...choice.options, { id: "b1", label: "again" }] };
     expect(questionIssues(dup).join(" ")).toMatch(/distinct/);
   });
+
+  test("validates id pattern, blank text/criteria, threshold abstention rules, and option count", () => {
+    expect(questionIssues({ ...boolQ, id: "bad id!" }).join(" ")).toMatch(/question id/);
+    expect(questionIssues({ ...boolQ, text: "   " }).join(" ")).toMatch(/question text/);
+    expect(questionIssues({ ...boolQ, criteria: "   " }).join(" ")).toMatch(/question criteria/);
+    expect(questionIssues(boolQ)).toEqual([]);
+    const thresholdBad: ChoiceQuestion = {
+      ...choice,
+      abstention: "threshold",
+      options: [{ id: "a", label: "A" }, { id: "none", label: "none" }],
+    };
+    expect(questionIssues(thresholdBad).join(" ")).toMatch(/must not offer abstention options/);
+    const thresholdTooFew: ChoiceQuestion = {
+      ...choice,
+      abstention: "threshold",
+      options: [{ id: "a", label: "A" }],
+    };
+    expect(questionIssues(thresholdTooFew).join(" ")).toMatch(/at least two options/);
+    const thresholdOk: ChoiceQuestion = {
+      ...choice,
+      abstention: "threshold",
+      options: [{ id: "a", label: "A" }, { id: "b", label: "B" }],
+    };
+    expect(questionIssues(thresholdOk)).toEqual([]);
+  });
 });
 
 describe("answers", () => {
@@ -100,5 +125,39 @@ describe("answers", () => {
     const ok = { kind: "score" as const, questionId: "transition", level: "supported", probabilities: { supported: 0.7, partial: 0.2, insufficient_evidence: 0.1 }, confidence: 0.7, evidenceIds: [] };
     expect(answerIssues(score, ok)).toEqual([]);
     expect(() => validateAnswer(score, { ...ok, level: "maybe" })).toThrow(DecisionError);
+    expect(answerIssues(score, { ...ok, level: "partial" }).join(" ")).toMatch(/most probable/);
+    expect(answerIssues(score, { ...ok, confidence: 1.5 }).join(" ")).toMatch(/confidence/);
+    expect(answerIssues(choice, {
+      kind: "choice",
+      questionId: "select-control",
+      selected: "b1",
+      probabilities: { b1: 0.5, b2: 0.2, none: 0.1, insufficient_evidence: 0.1, extra: 0.1 },
+      confidence: 0.5,
+      evidenceIds: [],
+    }).join(" ")).toMatch(/unknown option/);
+    expect(answerIssues(choice, {
+      kind: "choice",
+      questionId: "select-control",
+      selected: "b1",
+      probabilities: { b1: 1 },
+      confidence: 1,
+      evidenceIds: [],
+    }).join(" ")).toMatch(/missing probability/);
+    expect(answerIssues(boolQ, {
+      kind: "boolean",
+      questionId: "unique",
+      answer: "yes",
+      probabilityYes: -0.1,
+      confidence: 0.5,
+      evidenceIds: [],
+    }).join(" ")).toMatch(/probability of yes is out of range/);
+    expect(answerIssues(boolQ, {
+      kind: "boolean",
+      questionId: "unique",
+      answer: "no",
+      probabilityYes: 0.5,
+      confidence: 0.5,
+      evidenceIds: [],
+    }).join(" ")).toMatch(/contradicts/);
   });
 });

@@ -115,4 +115,55 @@ describe("duplicate targets are refused", () => {
     expect(duplicateOf(a, [a, el("b", "button", "Cancelar", 300, 700)])).toBeNull();
     expect(duplicateOf(a, [a, el("c", "link", "Guardar", 300, 700)])).toBeNull();
   });
+
+  test("handles too_many_candidates, threshold mode, margin abstention, and duplicate resolution", () => {
+    const many = createObservation({
+      id: "many",
+      taskId: "t",
+      capturedAt: new Date(0),
+      width: 1280,
+      height: 800,
+      frameRevision: 1,
+      screenshotRef: null,
+      elements: Array.from({ length: 41 }, (_, i) => el(`b${i}`, "button", `B${i}`, i * 10, 10)),
+      relations: [],
+    });
+    expect(buildNumberedCandidates(many, "x", ["button"], "control")).toMatchObject({
+      status: "abstained",
+      reason: "too_many_candidates",
+    });
+
+    const dupObs = createObservation({
+      id: "dup",
+      taskId: "t",
+      capturedAt: new Date(0),
+      width: 1280,
+      height: 800,
+      frameRevision: 1,
+      screenshotRef: null,
+      elements: [el("a", "button", "Save", 10, 10), el("b", "button", "Save", 100, 10)],
+      relations: [],
+    });
+    const built = buildNumberedCandidates(dupObs, "Save", ["button"], "control", "v2", "threshold");
+    expect(built.status).toBe("ready");
+    if (built.status !== "ready") return;
+    expect(built.candidates.question.abstention).toBe("threshold");
+    expect(built.candidates.question.options.map((o) => o.id)).toEqual(["n1", "n2"]);
+    expect(resolveNumberedChoice(built.candidates, "n1", 0.4, 0.5)).toMatchObject({
+      status: "abstained",
+      reason: "insufficient_evidence",
+    });
+    expect(resolveNumberedChoice(built.candidates, "n1", 0.9, 0.5, 0.1, 0.2)).toMatchObject({
+      status: "abstained",
+      reason: "insufficient_evidence",
+    });
+    expect(resolveNumberedChoice(built.candidates, "n1", 0.9, 0.5, 0.5, 0.2)).toMatchObject({
+      status: "abstained",
+      reason: "invalid_answer",
+    });
+    expect(resolveNumberedChoice(built.candidates, "n1", null, null, 0.05, 0.2)).toMatchObject({
+      status: "abstained",
+      reason: "insufficient_evidence",
+    });
+  });
 });

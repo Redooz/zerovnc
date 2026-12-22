@@ -174,6 +174,60 @@ describe("PiAgentPlanner", () => {
     expect(events[0]).toMatchObject({ servedBy: "test/fallback", fallbackReason: "test/planner: timeout" });
   });
 
+  test("records fallbackReason when both primary and fallback fail", async () => {
+    const { client } = scriptedClient([
+      new ModelCallError("provider", "502"),
+      new ModelCallError("timeout", "slow fallback"),
+    ]);
+    const { tools, planner } = setup(client, "test/fallback");
+    const events: ModelCallEvent[] = [];
+    tools.beginCycle();
+    const result = await planner.runCycle(cycleInput(tools, new AbortController(), events));
+    expect(result.stop).toBe("error");
+    expect(events[0]).toMatchObject({ outcome: "failed", fallbackReason: "test/planner: provider", failure: "timeout" });
+  });
+
+  test("records unexpected throws without leaking raw error messages", async () => {
+    const { client } = scriptedClient([new Error("raw secret crash")]);
+    const { tools, planner } = setup(client);
+    const events: ModelCallEvent[] = [];
+    tools.beginCycle();
+    const result = await planner.runCycle(cycleInput(tools, new AbortController(), events));
+    expect(result.stop).toBe("error");
+    expect(result.failure).not.toContain("raw secret crash");
+    expect(events[0]).toMatchObject({ outcome: "failed", failure: "unexpected" });
+  });
+
+  test("handles finishReason length, cacheBreakpoint, and non-object JSON tool arguments", async () => {
+    const { client, calls } = scriptedClient([
+      reply({ toolCalls: [{ id: "arr", name: "set_plan", arguments: "[1,2,3]" }] }),
+      reply({ content: "truncated", finishReason: "length" }),
+    ]);
+    const desk = fakeDesktop({ deadlineInMs: 300_000 });
+    const state = new TaskRunState();
+    const perception = new PerceiveScreen({ primary: perceptionRoute(), fallback: perceptionRoute(), timeoutMs: 5_000 });
+    const decision = decisionRoute();
+    const grounding = new GroundingService({ primary: decision, fallback: decision, timeoutMs: 5_000 });
+    const tools = createTaskToolSet(
+      { taskId: "task-1", executor: desk.executor, perception, grounding, state, clock: desk.clock, deadlineAt: new Date(desk.clock.now().getTime() + 300_000), signal: desk.controller.signal },
+      { now: () => desk.clock.now().getTime(), onInvocation: () => {} },
+    );
+    const planner = new PiAgentPlanner({
+      client,
+      primaryModel: "anthropic/claude-haiku-5.5",
+      fallbackModel: null,
+      prompt: { version: "planner.test.v1", text: "SYS" },
+      cacheBreakpoint: () => true,
+      now: () => 1_700_000_000_000,
+    });
+    tools.beginCycle();
+    const result = await planner.runCycle(cycleInput(tools, new AbortController(), []));
+    expect(result.appended[1]).toMatchObject({ kind: "tool_result", status: "failed" });
+    expect(Array.isArray(calls[0]?.messages[0]?.content)).toBe(true);
+    expect(result.stop).toBe("end_of_turn");
+    expect(result.appended[0]).toMatchObject({ kind: "assistant", toolCalls: [{ arguments: { _raw: "[1,2,3]" } }] });
+  });
+
   test("each model request is limited to the remaining task budget", async () => {
     const { client, calls } = scriptedClient([reply({ content: "ok" })]);
     const { tools, planner } = setup(client);
@@ -218,10 +272,23 @@ describe("Pi mapping", () => {
       { kind: "user", text: "estado" },
       { kind: "assistant", text: "pienso", toolCalls: [{ id: "a", name: "click_control", arguments: { control: "Guardar" } }] },
       { kind: "tool_result", toolCallId: "a", toolName: "click_control", status: "refused", text: "stale" },
+      { kind: "assistant", text: "", toolCalls: [] },
+      { kind: "tool_result", toolCallId: "b", toolName: "observe_screen", status: "ok", text: "ok" },
     ];
     const pi = toPiMessages(entries, "m", () => 1);
-    expect(pi.map((m) => m.role)).toEqual(["user", "assistant", "toolResult"]);
+    expect(pi.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant", "toolResult"]);
     expect(fromPiMessages(pi)).toEqual(entries.slice(1));
+    expect((pi[3] as { content: unknown[] }).content).toEqual([]);
+    expect((pi[4] as { isError: boolean }).isError).toBe(false);
+    expect(
+      fromPiMessages([
+        { role: "toolResult", toolCallId: "x", toolName: "t", content: [{ type: "text", text: "e" }], details: undefined, isError: true, timestamp: 1 },
+        { role: "toolResult", toolCallId: "y", toolName: "t", content: [{ type: "text", text: "o" }], details: undefined, isError: false, timestamp: 1 },
+      ]),
+    ).toEqual([
+      { kind: "tool_result", toolCallId: "x", toolName: "t", status: "failed", text: "e" },
+      { kind: "tool_result", toolCallId: "y", toolName: "t", status: "ok", text: "o" },
+    ]);
   });
 
   test("Pi tools expose the application schema and map results to content blocks", async () => {
@@ -270,5 +337,137 @@ describe("Pi mapping", () => {
     });
     expect(wire[3]).toEqual({ role: "tool", tool_call_id: "t1", content: "listo" });
     expect(toWireTools(context)[0]).toMatchObject({ type: "function", function: { name: "set_plan" } });
+
+    const mixed = normalizeContext({
+      systemPrompt: "",
+      messages: [
+        { role: "system", content: "ignored" } as never,
+        { role: "user", content: [{ type: "text", text: "line1" }, { type: "image", data: "AA==", mimeType: "image/png" }], timestamp: 1 },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "note" }],
+          api: "openrouter-chat",
+          provider: "openrouter",
+          model: "m",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: "stop",
+          timestamp: 2,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "t1",
+          toolName: "set_plan",
+          content: [{ type: "text", text: "a" }, { type: "image", data: "AA==", mimeType: "image/png" }],
+          isError: false,
+          timestamp: 3,
+        },
+      ],
+      tools: [],
+    });
+    const mixedWire = toWireMessages(mixed, false);
+    expect(mixedWire).toEqual([
+      { role: "user", content: "line1" },
+      { role: "assistant", content: "note" },
+      { role: "tool", tool_call_id: "t1", content: "a" },
+    ]);
+  });
+
+  test("preserves fallbackReason when onCall throws after fallback succeeds", async () => {
+    const { createOpenRouterStreamFn } = await import("../../../src/adapters/outbound/pi/openrouter-stream.ts");
+    const events: ModelCallEvent[] = [];
+    let first = true;
+    const streamFn = createOpenRouterStreamFn({
+      client: {
+        async completeWithTools(call) {
+          if (call.model === "primary") throw new ModelCallError("timeout", "slow");
+          return reply({ content: "ok", servedBy: "fallback", cacheReadTokens: 3, cacheWriteTokens: 1 });
+        },
+      },
+      primaryModel: "primary",
+      fallbackModel: "fallback",
+      promptVersion: "v1",
+      maxTokens: 100,
+      remainingMs: () => 5_000,
+      cacheBreakpoint: () => false,
+      onCall: (ev) => {
+        events.push(ev);
+        if (first) {
+          first = false;
+          throw new Error("observer failure");
+        }
+      },
+    });
+    const context = normalizeContext({ systemPrompt: "S", messages: [{ role: "user", content: "hi", timestamp: 1 }], tools: [] });
+    const stream = await streamFn({ id: "primary" } as never, context, {});
+    const finalEvents = [];
+    for await (const ev of stream) finalEvents.push(ev);
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ outcome: "ok", fallbackReason: "primary: timeout" });
+    expect(events[1]).toMatchObject({ outcome: "failed", fallbackReason: "primary: timeout", failure: "unexpected" });
+    expect(finalEvents.at(-1)?.type).toBe("error");
+    expect((finalEvents.at(-1) as { error: { errorMessage: string } }).error.errorMessage).toBe("planner model call failed (unexpected)");
+  });
+
+  test("emits ordered stream events and exact done reasons for stop, toolUse, and length", async () => {
+    const { createOpenRouterStreamFn } = await import("../../../src/adapters/outbound/pi/openrouter-stream.ts");
+    const context = normalizeContext({ systemPrompt: "S", messages: [{ role: "user", content: "hi", timestamp: 1 }], tools: [] });
+    for (const [r, expectedReason, expectedModel] of [
+      [reply({ content: "hi", finishReason: "stop", servedBy: "m1", promptTokens: 5, completionTokens: 7, costUsd: 0.02, latencyMs: 12 }), "stop", "m1"],
+      [reply({ content: null, toolCalls: [{ id: "c1", name: "ping", arguments: '{"a":1}' }], servedBy: "m2", promptTokens: null, completionTokens: null, costUsd: null }), "toolUse", "m2"],
+      [reply({ content: "cut", finishReason: "length", servedBy: "m3", promptTokens: 3, completionTokens: 4, cacheReadTokens: 2, cacheWriteTokens: 1, costUsd: 0.01 }), "length", "m3"],
+    ] as const) {
+      const seenEvents: Array<{ type: string; [k: string]: unknown }> = [];
+      const fn = createOpenRouterStreamFn({
+        client: { async completeWithTools() { return r; } },
+        primaryModel: "primary",
+        fallbackModel: null,
+        promptVersion: "v1",
+        maxTokens: 50,
+        remainingMs: () => 5_000,
+        cacheBreakpoint: () => false,
+        onCall: () => {},
+      });
+      const s = await fn({ id: "primary" } as never, context, {});
+      for await (const ev of s) seenEvents.push(ev as unknown as { type: string; [k: string]: unknown });
+      const done = seenEvents.at(-1)!;
+      expect(done.type).toBe("done");
+      expect(done.reason).toBe(expectedReason);
+      const msg = done.message as { model: string; stopReason: string; usage: { input: number; output: number; totalTokens: number; cacheRead: number; cacheWrite: number; cost: { total: number } } };
+      expect(msg.model).toBe(expectedModel);
+      expect(msg.stopReason).toBe(expectedReason);
+      expect(msg.usage.totalTokens).toBe((r.promptTokens ?? 0) + (r.completionTokens ?? 0));
+      expect(msg.usage.cacheRead).toBe(r.cacheReadTokens ?? 0);
+      expect(msg.usage.cacheWrite).toBe(r.cacheWriteTokens ?? 0);
+      expect(msg.usage.cost.total).toBe(r.costUsd ?? 0);
+      expect(seenEvents[0]?.type).toBe("start");
+      if (r.content !== null) {
+        expect(seenEvents.map((e) => e.type)).toEqual(["start", "text_start", "text_delta", "text_end", "done"]);
+      } else {
+        expect(seenEvents.map((e) => e.type)).toEqual(["start", "toolcall_start", "toolcall_delta", "toolcall_end", "done"]);
+        expect(seenEvents[2]?.delta).toBe('{"a":1}');
+      }
+    }
+  });
+
+  test("returns aborted immediately when signal is already aborted", async () => {
+    const { client, calls } = scriptedClient([reply({ content: "should-not-run" })]);
+    const { tools, planner } = setup(client);
+    const preAborted = new AbortController();
+    preAborted.abort();
+    tools.beginCycle();
+    expect((await planner.runCycle(cycleInput(tools, preAborted, []))).stop).toBe("aborted");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("skips empty assistant text when selecting the cycle summary text", async () => {
+    const { client } = scriptedClient([
+      reply({ content: "first", toolCalls: [{ id: "tc1", name: "set_plan", arguments: JSON.stringify({ goal: "g", completion_conditions: ["c"] }) }] }),
+      reply({ content: "" }),
+    ]);
+    const { tools, planner } = setup(client);
+    tools.beginCycle();
+    const result = await planner.runCycle(cycleInput(tools, new AbortController(), []));
+    expect(result.stop).toBe("end_of_turn");
+    expect(result.text).toBe("first");
   });
 });

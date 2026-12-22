@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cachedPerception, perceptionCacheKey } from "../../evals/bench/perception-cache.ts";
@@ -16,6 +16,18 @@ const shot = (fill: number) =>
   createScreenshot({ observationId: "o", capturedAt: new Date(0), width: 2, height: 2, frameRevision: 1, rgba: new Uint8Array(16).fill(fill) });
 const meta = { model: "m", servedBy: "m", promptVersion: "p", promptTokens: 1, completionTokens: 1, costUsd: 0.01, latencyMs: 5 };
 
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  tempDirs.length = 0;
+});
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "pc-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
 describe("perception cache", () => {
   test("a repeated screenshot is served from disk, so evidence is identical and costs nothing again", async () => {
     let calls = 0;
@@ -27,7 +39,7 @@ describe("perception cache", () => {
       },
     };
     const stats = { hits: 0, misses: 0 };
-    const cached = cachedPerception(route, mkdtempSync(join(tmpdir(), "pc-")), "perception.v1", stats);
+    const cached = cachedPerception(route, makeTempDir(), "perception.v1", stats);
     const request = (fill: number): PerceptionRequest => ({ observationId: "o", screenshot: shot(fill), signal: new AbortController().signal, timeoutMs: 1 });
     const first = await cached.call(request(7));
     const second = await cached.call(request(7));
@@ -54,7 +66,7 @@ describe("perception cache", () => {
         throw new ModelCallError("provider", "HTTP 502", true);
       },
     };
-    const cached = cachedPerception(route, mkdtempSync(join(tmpdir(), "pc-")), "p", { hits: 0, misses: 0 });
+    const cached = cachedPerception(route, makeTempDir(), "p", { hits: 0, misses: 0 });
     const request: PerceptionRequest = { observationId: "o", screenshot: shot(1), signal: new AbortController().signal, timeoutMs: 1 };
     await expect(cached.call(request)).rejects.toThrow();
     await expect(cached.call(request)).rejects.toThrow();

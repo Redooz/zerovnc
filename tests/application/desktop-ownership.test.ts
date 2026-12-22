@@ -165,4 +165,15 @@ describe("desktop ownership", () => {
     await ownership.acquire({ key: DESKTOP, deadlineAt: deadline(5_000), signal: signal() });
     expect(await ownership.close(20)).toBe(false);
   });
+
+  test("an already-aborted signal is rejected immediately without acquiring", async () => {
+    const ownership = new DesktopOwnership(clock);
+    const controller = new AbortController();
+    controller.abort();
+    const error = await rejectionOf(
+      ownership.acquire({ key: DESKTOP, deadlineAt: deadline(5_000), signal: controller.signal }),
+    );
+    expect((error as DesktopOwnershipError).reason).toBe("cancelled");
+    expect(ownership.heldCount).toBe(0);
+  });
 });

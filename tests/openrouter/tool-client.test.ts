@@ -103,4 +103,38 @@ describe("a reply cut off at the token limit", () => {
     const { client } = clientReturning({ choices: [{ finish_reason: "length", message: { role: "assistant", content: "Half a reply" } }] });
     expect(await client.completeWithTools(call)).toMatchObject({ content: "Half a reply", finishReason: "length" });
   });
+
+  test("rejects missing message, nameless tool call, and fills defaults for missing call id/arguments", async () => {
+    const noMsg = clientReturning({ choices: [{}] });
+    await expect(noMsg.client.completeWithTools(call)).rejects.toMatchObject({ kind: "malformed" });
+
+    const noName = clientReturning({
+      choices: [{ message: { role: "assistant", content: null, tool_calls: [{ function: { name: "", arguments: "{}" } }] } }],
+    });
+    await expect(noName.client.completeWithTools(call)).rejects.toMatchObject({ kind: "malformed" });
+
+    const defaults = clientReturning({
+      model: "",
+      choices: [
+        {
+          finish_reason: "tool_calls",
+          message: { role: "assistant", content: "   ", tool_calls: [{ function: { name: "ping" } }] },
+        },
+      ],
+    });
+    const reply = await defaults.client.completeWithTools(call);
+    expect(reply.content).toBeNull();
+    expect(reply.servedBy).toBe(call.model);
+    expect(reply.toolCalls).toEqual([{ id: "call_0", name: "ping", arguments: "{}" }]);
+
+    const nonNum = clientReturning({
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "hi" } }],
+      usage: { prompt_tokens: "12", completion_tokens: Infinity, cost: null },
+    });
+    expect(await nonNum.client.completeWithTools(call)).toMatchObject({
+      promptTokens: null,
+      completionTokens: null,
+      costUsd: null,
+    });
+  });
 });
