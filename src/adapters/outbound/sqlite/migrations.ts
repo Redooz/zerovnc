@@ -12,7 +12,7 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE TABLE tasks (
         id          TEXT PRIMARY KEY NOT NULL,
         instruction TEXT NOT NULL,
-        status      TEXT NOT NULL CHECK (status IN ('in_progress', 'done', 'failed')),
+        status      TEXT NOT NULL CHECK (status IN ('en_curso', 'terminada', 'fallida')),
         summary     TEXT NOT NULL DEFAULT '',
         created_at  TEXT NOT NULL,
         updated_at  TEXT NOT NULL,
@@ -51,6 +51,41 @@ export const MIGRATIONS: readonly Migration[] = [
         created_at  TEXT NOT NULL
       );
       CREATE INDEX knowledge_notes_app_idx ON knowledge_notes (app_key, screen_key, created_at);
+    `,
+  },
+  {
+    version: 4,
+    name: "translate_task_status_vocabulary",
+    sql: `
+      CREATE TABLE tasks_new (
+        id          TEXT PRIMARY KEY NOT NULL,
+        instruction TEXT NOT NULL,
+        status      TEXT NOT NULL CHECK (status IN ('in_progress', 'done', 'failed')),
+        summary     TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        finished_at TEXT NULL,
+        deadline_at TEXT NOT NULL
+      );
+      INSERT INTO tasks_new (id, instruction, status, summary, created_at, updated_at, finished_at, deadline_at)
+      SELECT
+        id,
+        instruction,
+        CASE status
+          WHEN 'en_curso' THEN 'in_progress'
+          WHEN 'terminada' THEN 'done'
+          WHEN 'fallida' THEN 'failed'
+          ELSE status
+        END,
+        summary,
+        created_at,
+        updated_at,
+        finished_at,
+        deadline_at
+      FROM tasks;
+      DROP TABLE tasks;
+      ALTER TABLE tasks_new RENAME TO tasks;
+      CREATE INDEX tasks_status_idx ON tasks (status);
     `,
   },
 ];

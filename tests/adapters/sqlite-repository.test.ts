@@ -76,7 +76,61 @@ describe("SqliteTaskRepository", () => {
         "INSERT INTO tasks (id, instruction, status, summary, created_at, updated_at, deadline_at) VALUES ('x','y','bogus','','','','')",
       ),
     ).toThrow();
+    expect(() =>
+      db.exec(
+        "INSERT INTO tasks (id, instruction, status, summary, created_at, updated_at, deadline_at) VALUES ('x','y','en_curso','','','','')",
+      ),
+    ).toThrow();
     db.close();
+  });
+
+  test("upgrades an existing v1-v3 database to English task statuses without losing related rows", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "zerovnc-db-"));
+    dirs.push(dir);
+    const path = join(dir, "agent.sqlite");
+    const legacy = new Database(path, { create: true, strict: true });
+    legacy.exec(`
+      CREATE TABLE schema_migrations (
+        version    INTEGER PRIMARY KEY NOT NULL,
+        name       TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+    `);
+    for (const migration of MIGRATIONS.slice(0, 3)) {
+      legacy.exec(migration.sql);
+      legacy
+        .query("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)")
+        .run(migration.version, migration.name, NOW.toISOString());
+    }
+    const iso = NOW.toISOString();
+    const insert = legacy.query(
+      "INSERT INTO tasks (id, instruction, status, summary, created_at, updated_at, finished_at, deadline_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    insert.run("old-running", "r", "en_curso", "", iso, iso, null, iso);
+    insert.run("old-done", "d", "terminada", "ok", iso, iso, iso, iso);
+    insert.run("old-failed", "f", "fallida", "err", iso, iso, iso, iso);
+    legacy
+      .query("INSERT INTO trace_events (task_id, span_id, parent_span_id, kind, at, payload) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("old-done", "s1", null, "task_started", iso, "{}");
+    legacy
+      .query("INSERT INTO knowledge_notes (app_key, screen_key, steps, task_id, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run("app", "scr", "[]", "old-done", iso);
+    legacy.close();
+
+    const upgraded = openDatabase(path);
+    try {
+      const repo = new SqliteTaskRepository(upgraded);
+      expect((await repo.findById("old-running"))?.status).toBe("in_progress");
+      expect((await repo.findById("old-done"))?.status).toBe("done");
+      expect((await repo.findById("old-failed"))?.status).toBe("failed");
+      expect((await repo.findInProgress()).map((t) => t.id)).toEqual(["old-running"]);
+      await repo.save(createTask({ id: "new-task", instruction: "n", now: NOW, timeoutMs: 1000 }));
+      expect((await repo.findById("new-task"))?.status).toBe("in_progress");
+      expect(upgraded.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM trace_events").get()?.n).toBe(1);
+      expect(upgraded.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM knowledge_notes").get()?.n).toBe(1);
+    } finally {
+      upgraded.close();
+    }
   });
 });
 
