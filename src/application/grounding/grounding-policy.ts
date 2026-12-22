@@ -27,7 +27,7 @@ export type GroundingOutcome<T> =
   | { readonly status: "abstained"; readonly reason: GroundingAbstention; readonly detail: string };
 
 export type ChoiceAbstentionPolicy =
-  | { readonly mode: "option" }
+  | { readonly mode: "option"; readonly minMargin?: number }
   | { readonly mode: "threshold"; readonly threshold: number; readonly minMargin?: number };
 
 export type ChoiceEvaluation =
@@ -51,13 +51,11 @@ export interface EvaluateChoiceInput {
 
 export function evaluateChoiceSelection(input: EvaluateChoiceInput): ChoiceEvaluation {
   const { selected, probability, margin, abstention, what } = input;
-  if (abstention.mode === "threshold") {
-    if (probability === null || probability < abstention.threshold) {
-      return { status: "abstained", reason: "below_threshold", detail: `top probability ${probability ?? "missing"} below ${abstention.threshold}` };
-    }
-    if (abstention.minMargin !== undefined && margin !== null && margin < abstention.minMargin) {
-      return { status: "abstained", reason: "ambiguous_margin", detail: `margin ${margin.toFixed(2)} below ${abstention.minMargin}` };
-    }
+  if (abstention.mode === "threshold" && (probability === null || probability < abstention.threshold)) {
+    return { status: "abstained", reason: "below_threshold", detail: `top probability ${probability ?? "missing"} below ${abstention.threshold}` };
+  }
+  if (abstention.minMargin !== undefined && margin !== null && margin < abstention.minMargin) {
+    return { status: "abstained", reason: "ambiguous_margin", detail: `margin ${margin.toFixed(2)} below ${abstention.minMargin}` };
   }
   if (selected === NONE_OPTION) return { status: "abstained", reason: "no_match", detail: `no candidate matches the ${what}` };
   if (selected === INSUFFICIENT_EVIDENCE) {

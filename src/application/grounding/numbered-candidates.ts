@@ -84,13 +84,12 @@ export function resolveNumberedChoice(
   margin: number | null = null,
   minMargin: number | null = null,
 ): ResolvedNumber {
+  const marginOption = minMargin !== null ? { minMargin } : {};
   const policy: ChoiceAbstentionPolicy =
     threshold !== null
-      ? { mode: "threshold", threshold, ...(minMargin !== null ? { minMargin } : {}) }
-      : { mode: "option" };
-  if (threshold === null && minMargin !== null && margin !== null && margin < minMargin) {
-    return { status: "abstained", reason: "insufficient_evidence" };
-  }
+      ? { mode: "threshold", threshold, ...marginOption }
+      : { mode: "option", ...marginOption };
+  const entry = candidates.entries.find((candidate) => candidate.optionId === selected);
   const evaluated = evaluateChoiceSelection({
     selected,
     probability,
@@ -98,7 +97,7 @@ export function resolveNumberedChoice(
     abstention: policy,
     what: "control",
     candidates: candidates.entries.map((e) => e.element),
-    findByOptionId: (optionId) => candidates.entries.find((candidate) => candidate.optionId === optionId)?.element,
+    findByOptionId: () => entry?.element,
   });
   if (evaluated.status === "abstained") {
     if (evaluated.reason === "no_match") return { status: "abstained", reason: "no_match" };
@@ -107,6 +106,6 @@ export function resolveNumberedChoice(
     }
     return { status: "abstained", reason: "insufficient_evidence" };
   }
-  const entry = candidates.entries.find((candidate) => candidate.element === evaluated.element)!;
+  if (entry === undefined) return { status: "abstained", reason: "invalid_answer" };
   return { status: "grounded", element: entry.element, number: entry.number };
 }

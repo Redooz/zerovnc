@@ -1,4 +1,4 @@
-import type { ObservedElement } from "../../domain/perception/observation.ts";
+import type { Observation, ObservedElement } from "../../domain/perception/observation.ts";
 import type { TaskId } from "../../domain/tasks/task.ts";
 import type { ActionResult, DesktopExecutor } from "../desktop/desktop-executor.ts";
 import type { GroundingService } from "../grounding/grounding-service.ts";
@@ -48,19 +48,21 @@ export function remainingMs(deps: DesktopToolDeps): number {
   return deps.deadlineAt.getTime() - deps.clock.now().getTime();
 }
 
-export function guardActingTool(deps: DesktopToolDeps): ToolResult | null {
-  if (!isFresh(deps) || deps.state.observation === null) return freshnessRefusal();
-  if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
-  return null;
-}
+export type ActingToolGuard =
+  | { readonly ok: true; readonly observation: Observation }
+  | { readonly ok: false; readonly refusal: ToolResult };
 
-function isFresh(deps: DesktopToolDeps): boolean {
+export function guardActingTool(deps: DesktopToolDeps): ActingToolGuard {
   const observation = deps.state.observation;
   const latest = deps.executor.latestScreenshot;
-  return observation !== null && latest !== null && latest.observationId === observation.id;
+  if (observation === null || latest === null || latest.observationId !== observation.id) {
+    return { ok: false, refusal: freshnessRefusal() };
+  }
+  if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return { ok: false, refusal: deadlineRefusal() };
+  return { ok: true, observation };
 }
 
-export function freshnessRefusal(): ToolResult {
+function freshnessRefusal(): ToolResult {
   return { status: "refused", message: "the observation is stale: call observe_screen before acting" };
 }
 
@@ -84,7 +86,7 @@ export function centerOf(element: ObservedElement): { x: number; y: number } {
   return { x: Math.floor(element.box.x + element.box.w / 2), y: Math.floor(element.box.y + element.box.h / 2) };
 }
 
-export function fromBatch(results: readonly ActionResult[], success: string): ToolResult {
+function fromBatch(results: readonly ActionResult[], success: string): ToolResult {
   const failure = results.find((result) => result.status !== "executed");
   if (failure === undefined) return okResult(success);
   if (failure.status === "interrupted") return { status: "refused", message: `the action was interrupted: ${failure.reason ?? "stopped"}` };

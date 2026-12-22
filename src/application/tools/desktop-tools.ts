@@ -82,9 +82,9 @@ function clickControlTool(deps: DesktopToolDeps) {
     input: z.object({ control: z.string().trim().min(1).max(200) }),
     acts: true,
     run: async (input: { control: string }): Promise<ToolResult> => {
-      const refusal = guardActingTool(deps);
-      if (refusal !== null) return refusal;
-      const observation = deps.state.observation!;
+      const guard = guardActingTool(deps);
+      if (!guard.ok) return guard.refusal;
+      const { observation } = guard;
       const grounded = await deps.grounding.selectControl({ observation, intent: input.control, signal: deps.signal });
       if (grounded.status === "abstained") return groundingRefusal("control", grounded.reason, grounded.detail);
       if (grounded.value.disabled === true) return disabledRefusal(grounded.value.label);
@@ -103,9 +103,9 @@ function selectRecordTool(deps: DesktopToolDeps) {
     input: z.object({ identity: z.string().trim().min(1).max(200) }),
     acts: true,
     run: async (input: { identity: string }): Promise<ToolResult> => {
-      const refusal = guardActingTool(deps);
-      if (refusal !== null) return refusal;
-      const observation = deps.state.observation!;
+      const guard = guardActingTool(deps);
+      if (!guard.ok) return guard.refusal;
+      const { observation } = guard;
       const match = deps.grounding.matchUniqueRecord({ observation, identity: input.identity });
       if (match.status === "abstained") return groundingRefusal("record", match.reason, match.detail);
       const target = centerOf(match.value);
@@ -126,9 +126,9 @@ function replaceFieldTool(deps: DesktopToolDeps) {
     }),
     acts: true,
     run: async (input: { field: string; text: string }): Promise<ToolResult> => {
-      const refusal = guardActingTool(deps);
-      if (refusal !== null) return refusal;
-      const observation = deps.state.observation!;
+      const guard = guardActingTool(deps);
+      if (!guard.ok) return guard.refusal;
+      const { observation } = guard;
       const grounded = await deps.grounding.selectField({ observation, intent: input.field, signal: deps.signal });
       if (grounded.status === "abstained") return groundingRefusal("field", grounded.reason, grounded.detail);
       if (grounded.value.disabled === true) return disabledRefusal(grounded.value.label);
@@ -159,10 +159,10 @@ function scrollScreenTool(deps: DesktopToolDeps) {
     }),
     acts: true,
     run: async (input: { direction: "up" | "down"; steps: number }): Promise<ToolResult> => {
-      const refusal = guardActingTool(deps);
-      if (refusal !== null) return refusal;
+      const guard = guardActingTool(deps);
+      if (!guard.ok) return guard.refusal;
       const delta = input.direction === "down" ? input.steps : -input.steps;
-      return sendBatch(deps, [{ kind: "scroll", delta, observationId: deps.state.observation!.id }], `scrolled ${input.direction} ${input.steps}`);
+      return sendBatch(deps, [{ kind: "scroll", delta, observationId: guard.observation.id }], `scrolled ${input.direction} ${input.steps}`);
     },
   } satisfies ToolDefinition<z.ZodType<{ direction: "up" | "down"; steps: number }>>;
 }
@@ -176,9 +176,9 @@ function pressKeyTool(deps: DesktopToolDeps) {
     acts: true,
     run: async (input: { key: (typeof SUPPORTED_KEYS)[number] }): Promise<ToolResult> => {
       if (keysymsForChord(input.key) === null) return { status: "refused", message: `key "${input.key}" is not supported` };
-      const refusal = guardActingTool(deps);
-      if (refusal !== null) return refusal;
-      return sendBatch(deps, [{ kind: "key", key: input.key, observationId: deps.state.observation!.id }], `pressed ${input.key}`);
+      const guard = guardActingTool(deps);
+      if (!guard.ok) return guard.refusal;
+      return sendBatch(deps, [{ kind: "key", key: input.key, observationId: guard.observation.id }], `pressed ${input.key}`);
     },
   } satisfies ToolDefinition<z.ZodType<{ key: (typeof SUPPORTED_KEYS)[number] }>>;
 }

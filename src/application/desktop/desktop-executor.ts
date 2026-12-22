@@ -213,7 +213,7 @@ export class DesktopExecutor {
     return shot;
   }
 
-  private emit(kind: "action" | "observation" | "error", payload: Record<string, unknown>): void {
+  private emit(kind: "action", payload: Record<string, unknown>): void {
     const trace = this.options.trace;
     if (!trace) return;
     trace.recorder.record({ taskId: trace.taskId, kind, payload, parentSpanId: trace.parentSpanId ?? null });
