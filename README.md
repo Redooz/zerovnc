@@ -29,20 +29,20 @@ Real runs, one screenshot per agent step:
 - A custom RFB/VNC client (Raw + CopyRect by default) with bounded shutdown and deadline-capped release.
 - One loop, one source of truth: models propose targets, tools dispose, and only the loop sets `done` or `failed` — always from current verification evidence, never from the planner's claim of success.
 - Models are called through OpenRouter only (perception + the Decisions API). Prompts are versioned files, model IDs are configuration, and thresholds are per model. Counting and date arithmetic happen in code, not in the model.
-- Every run is traced: SQLite events plus screenshots and transcripts, with a timeline CLI and secret redaction in storage and summaries.
+- Every run is traced: SQLite events plus PNG screenshots under `artifacts/`, with a timeline CLI and secret redaction in storage and summaries.
 - Verified learning: after a task finishes, the agent saves the UI targets it used, keyed to the app and starting screen. It rechecks them against the screen before reuse, keeps out record data and secrets, and discards stale notes.
 
 ## Measured results
 
 - Decision benchmark: 95–100% accuracy across labelled grounding cases, 0 wrong groundings; disabled-control recall 3/3 with 0 false flags.
 - Perception v5 halved screen-reading latency (p50 10.3 s → 6.7 s), so the full observe → plan → act → verify cycle fits inside the 5-minute task budget.
-- ~400 offline tests; deterministic, no paid calls.
+- ~490 offline tests (~3.6 s); deterministic, no paid calls, gated at >= 80% mutation score via Stryker.
 
 ## Repo layout
 
 ```
 src/            domain / application / adapters / bootstrap as above
-design/         architecture doc + Mermaid diagram
+docs/adr/       architecture decision records (0001–0006, 0008)
 docs/demos/     recordings of real task runs
 evals/          end-to-end runner, graders (app state, answers, failure reasons, secrets)
                 and component benchmarks with labelled cases (development / held-out splits)
@@ -55,7 +55,10 @@ compose.yaml    one-command deployment
 
 ```bash
 bun install
-bun test && bun run typecheck
+bun run typecheck && bun run lint --quiet && bun test
+bun run test:mutation              # full gate (break threshold: 80%)
+bun run test:mutation:incremental  # fast warm-cache reruns
+bun run test:mutation -- --mutate 'src/domain/**/*.ts'
 
 cp .env.example .env   # fill in tokens and model IDs
 docker compose up --build
