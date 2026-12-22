@@ -135,6 +135,11 @@ describe("POST /tasks", () => {
     const text = await response.text();
     expect(text).toContain("desktop.url");
     expect(text).not.toContain(DESKTOP_PASSWORD);
+
+    expect((await post(app, { instruction: "   ", desktop: validBody.desktop })).status).toBe(400);
+    expect((await post(app, { instruction: "x".repeat(4_001), desktop: validBody.desktop })).status).toBe(400);
+    expect((await post(app, { instruction: "x", desktop: { url: validBody.desktop.url, password: "" } })).status).toBe(400);
+    expect((await post(app, { instruction: "x" })).status).toBe(400);
   });
 
   test("rejects malformed JSON and oversized bodies", async () => {

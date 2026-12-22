@@ -1,13 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   nextStepAfterVerification,
-  DEADLINE_SUMMARY,
   MAX_CYCLES,
-  MAX_CYCLES_SUMMARY,
   MAX_IDLE_CYCLES,
-  NO_PLAN_SUMMARY,
-  OBSERVE_FAILED_SUMMARY,
-  PLANNER_FAILED_SUMMARY,
   runAgentLoop,
   type LoopOutcome,
 } from "../../src/application/agent/agent-loop.ts";
@@ -87,7 +82,11 @@ describe("the only path to done is current verification", () => {
 
   test("a planner that stops without a plan cannot complete the task: it stalls after two idle turns", async () => {
     const r = await run(async () => "end");
-    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: NO_PLAN_SUMMARY });
+    expect(r.outcome).toEqual({
+      kind: "finished",
+      status: "failed",
+      summary: "The planner finished without recording a verifiable plan; the task was not completed.",
+    });
     expect(r.planner.cycles).toBe(MAX_IDLE_CYCLES);
     expect(r.traces.map((t) => t.kind)).toContain("stalled");
     expect((r.planner.seen[1]!.at(-1) as { text: string }).text).toContain("Plan: none yet");
@@ -95,7 +94,11 @@ describe("the only path to done is current verification", () => {
 
   test("a planner that keeps working without ever verifying ends at the cycle limit", async () => {
     const r = await run(async () => [{ name: "observe_screen", args: {} }]);
-    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: MAX_CYCLES_SUMMARY });
+    expect(r.outcome).toEqual({
+      kind: "finished",
+      status: "failed",
+      summary: "The task did not finish within the allowed number of steps; the result was not confirmed.",
+    });
     expect(r.planner.cycles).toBe(MAX_CYCLES);
   });
 
@@ -128,20 +131,32 @@ describe("failures end the task with a reason and no hidden success", () => {
 
   test("two planner failures in a row end the task", async () => {
     const r = await run(async () => "error");
-    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: PLANNER_FAILED_SUMMARY });
+    expect(r.outcome).toEqual({
+      kind: "finished",
+      status: "failed",
+      summary: "The planner did not respond properly; the task was not completed.",
+    });
     expect(r.planner.cycles).toBe(2);
   });
 
   test("an unreadable screen three times in a row ends the task before any input", async () => {
     const r = await run(async () => "end", { elements: [] });
-    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: OBSERVE_FAILED_SUMMARY });
+    expect(r.outcome).toEqual({
+      kind: "finished",
+      status: "failed",
+      summary: "Could not read the desktop screen; the task was not completed.",
+    });
     expect(r.planner.cycles).toBe(0);
     expect(inputsOf(r.desk.log)).toEqual([]);
   });
 
   test("a deadline that leaves too little time stops the task before observing or acting", async () => {
     const r = await run(async () => "end", { deadlineInMs: 1_000 });
-    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: DEADLINE_SUMMARY });
+    expect(r.outcome).toEqual({
+      kind: "finished",
+      status: "failed",
+      summary: "The task reached its time limit; desktop interaction was stopped.",
+    });
     expect(r.traces.map((t) => t.kind)).toContain("deadline_reached");
     expect(inputsOf(r.desk.log)).toEqual([]);
     expect(r.planner.cycles).toBe(0);
@@ -240,6 +255,7 @@ describe("the loop verifies when the planner stops", () => {
     const verification = r.traces.filter((t) => t.kind === "verification");
     expect(verification).toHaveLength(1);
     expect(verification[0]!.payload).toMatchObject({ source: "loop", status: "ok" });
+    expect(r.planner.cycles).toBe(1);
   });
 
   test("the loop's verdict is not the planner's claim: unsupported evidence keeps the task open and is shown to the planner", async () => {

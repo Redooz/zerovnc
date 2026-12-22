@@ -84,10 +84,10 @@ describe("runEvaluation", () => {
       sleep: time.sleep,
       now: time.now,
     });
-    const run = report.runs[0];
-    expect(run?.timedOut).toBe(true);
-    expect(run?.verdict).toBe("fail");
-    expect(run?.elapsedMs).toBeGreaterThanOrEqual(300_000);
+    expect(report.runs[0]?.timedOut).toBe(true);
+    expect(report.runs[0]?.verdict).toBe("fail");
+    expect(report.runs[0]?.actualStatus).toBe("timed_out");
+    expect(report.runs[0]?.elapsedMs).toBeGreaterThanOrEqual(300_000);
   });
 
   test("without a desktop checker, the verdict is not_evaluated, not pass", async () => {
@@ -165,6 +165,11 @@ describe("runEvaluation", () => {
     });
     expect(agent.submissions.length).toBe(0);
     expect(report.runs[0]?.verdict).toBe("not_evaluated");
+    expect(report.runs[0]?.actualStatus).toBe("not_run");
+    expect(report.runs[0]?.level).toBe("easy");
+    expect(report.runs[0]?.checks).toEqual([
+      { name: "execution", outcome: "not_evaluated", detail: "desktop reset failed: reset refused" },
+    ]);
   });
 
   test("a rejected submission is graded as a failure", async () => {
@@ -180,6 +185,8 @@ describe("runEvaluation", () => {
     });
     expect(report.runs[0]?.verdict).toBe("fail");
     expect(report.runs[0]?.taskId).toBeNull();
+    expect(report.runs[0]?.actualStatus).toBe("not_accepted");
+    expect(report.runs[0]?.summary).toBe("connection refused");
   });
 
   test("secrets never appear in the report, including check details", async () => {
