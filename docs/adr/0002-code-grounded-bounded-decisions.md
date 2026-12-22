@@ -23,4 +23,4 @@ Models propose semantic choices over observed evidence; code performs all geomet
 
 - Models never emit raw click coordinates, fabricated values, or unverified counts.
 - Duplicate controls fail safe instead of mutating the wrong record.
-- Prompt and tool edits automatically invalidate cached perception entries.
+- Perception prompt version bumps automatically invalidate cached perception entries (`DESKTOP_TOOLS_VERSION` is recorded in traces, not hashed into the perception frame cache).

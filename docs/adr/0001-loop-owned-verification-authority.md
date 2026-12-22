@@ -10,7 +10,7 @@ The LLM planner proposes tool calls against a remote desktop under a hard task d
 
 ## Decision
 
-Only `runAgentLoop` / `ExecuteTask` may transition a task from `in_progress` to `done` or `failed`.
+During task execution, only `runAgentLoop` / `ExecuteTask` may transition a task from `in_progress` to `done` or `failed` (operational failure exceptions are listed below).
 
 - A task reaches `done` only when current verification evidence (`inputVersion` and `planVersion` match the last input and plan) reports every completion condition `supported`.
 - Tools enforce observation freshness, `MIN_ACTION_BUDGET_MS = 3_000`, and `OBSERVATION_RESERVE_MS = 15_000`, and call `TaskRunState.recordInput()` *before* sending input.

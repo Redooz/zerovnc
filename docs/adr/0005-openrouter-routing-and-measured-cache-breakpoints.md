@@ -12,7 +12,7 @@ All perception, decision, and planner calls route through OpenRouter. Different 
 
 Centralize all model calls behind configuration-driven OpenRouter routing with measured-only explicit cache breakpoints.
 
-- Model IDs come strictly from validated environment config (`src/bootstrap/models.ts`); adapters hold no default model IDs.
+- Model IDs come strictly from validated environment config (`src/bootstrap/config.ts`; routes are constructed in `src/bootstrap/models.ts`); adapters hold no default model IDs.
 - Only retryable provider failures (5xx, 429, 408, transport errors) retry with abortable backoff; cancellation and deadline aborts never retry, never fall back, and prevent new planner requests from starting.
 - Token caps reflect live run measurements: `PERCEPTION_MAX_TOKENS = 8_000` (truncated `finish_reason: "length"` replies are rejected) and `PLANNER_MAX_TOKENS = 2_000`.
 - `supportsExplicitCacheBreakpoint` emits Anthropic-style `cache_control: { type: "ephemeral" }` breakpoints *only* for routes where live measurements confirmed cache reads (currently Anthropic models). Routes without measured cache reads receive plain system text until re-verified.
