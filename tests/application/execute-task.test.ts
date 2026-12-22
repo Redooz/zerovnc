@@ -444,10 +444,14 @@ describe("task execution with desktop ownership", () => {
     const ctx = () => ({ invocationId: `inv-${++callId}`, signal: desk.controller.signal });
     for (let i = 1; i <= 35; i++) {
       tools.beginCycle();
-      await tools.invoke("set_plan", { goal: `goal-${i}`, completion_conditions: [`cond-${i}`] }, ctx());
+      const count = i <= 5 ? 1 : i === 6 ? 2 : i === 35 ? 4 : 3;
+      const conditions = Array.from({ length: count }, (_, k) => `cond-${i}-${k}`);
+      await tools.invoke("set_plan", { goal: `goal-${i}`, completion_conditions: conditions }, ctx());
     }
     expect(state.progress).toHaveLength(30);
-    expect(state.progress[0]?.message).toBe("plan recorded with 1 completion condition(s)");
+    expect(state.progress[0]?.message).toBe("plan recorded with 2 completion condition(s)");
+    expect(state.progress[1]?.message).toBe("plan recorded with 3 completion condition(s)");
+    expect(state.progress[29]?.message).toBe("plan recorded with 4 completion condition(s)");
 
     const h = harness();
     const task = await newTask(h, "wss://desk-dedup");

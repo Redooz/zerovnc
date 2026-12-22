@@ -613,6 +613,12 @@ describe("the loop verifies when the planner stops", () => {
         secrets: [],
       }),
     ).toEqual({ kind: "stopped" });
+    expect(abortTraces.find((t) => t.kind === "planner_cycle" && t.payload.phase === "end")?.payload).toMatchObject({
+      cycle: 1,
+      phase: "end",
+      stop: "aborted",
+    });
+    expect(abortTraces.find((t) => t.kind === "plan")?.payload).toEqual({ cycle: 1, text: "stopping" });
 
     const textTraces: Array<{ kind: string; payload: Record<string, unknown> }> = [];
     await runAgentLoop({
