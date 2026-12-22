@@ -30,7 +30,7 @@ export interface EvalOptions {
 
 export interface RunReport {
   readonly id: string;
-  readonly nivel: string;
+  readonly level: string;
   readonly file: string;
   readonly taskId: string | null;
   readonly expectedStatus: string;
@@ -72,7 +72,7 @@ interface Timing {
 
 async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timing): Promise<RunReport> {
   const { fixture } = loaded;
-  const base = { id: fixture.id, nivel: fixture.nivel, file: loaded.file, expectedStatus: fixture.estado_esperado };
+  const base = { id: fixture.id, level: fixture.level, file: loaded.file, expectedStatus: fixture.expected_status };
 
   if (options.desktop !== null) {
     try {
@@ -87,7 +87,7 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
   try {
     taskId = await options.agent.submit(toAgentSubmission(fixture, options.access));
   } catch (error) {
-    return finish(base, { taskId: null, outcome: { estado: "no_aceptada", resumen: describe(error) },
+    return finish(base, { taskId: null, outcome: { status: "not_accepted", summary: describe(error) },
       started, timing, timedOut: false, options, loaded,
       evidence: { kind: "unavailable", reason: "task was not accepted" } });
   }
@@ -109,7 +109,7 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
       timedOut = true;
       break;
     }
-    if (current !== null && current.estado !== "en_curso") {
+    if (current !== null && current.status !== "in_progress") {
       outcome = current;
       break;
     }
@@ -126,7 +126,7 @@ async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timin
 }
 
 function notRun(
-  base: { id: string; nivel: string; file: string; expectedStatus: string },
+  base: { id: string; level: string; file: string; expectedStatus: string },
   reason: string,
   started: number,
   timing: Timing,
@@ -134,11 +134,11 @@ function notRun(
   return {
     ...base,
     taskId: null,
-    actualStatus: "sin_ejecutar",
+    actualStatus: "not_run",
     elapsedMs: timing.now() - started,
     timedOut: false,
     verdict: "not_evaluated",
-    checks: [{ name: "ejecucion", outcome: "not_evaluated", detail: reason }],
+    checks: [{ name: "execution", outcome: "not_evaluated", detail: reason }],
     summary: "",
   };
 }
@@ -154,13 +154,13 @@ interface FinishInput {
   readonly evidence: AppStateEvidence;
 }
 
-function finish(base: { id: string; nivel: string; file: string; expectedStatus: string }, input: FinishInput): RunReport {
-  const outcome: AgentOutcome = input.outcome ?? { estado: "sin_terminar", resumen: "" };
+function finish(base: { id: string; level: string; file: string; expectedStatus: string }, input: FinishInput): RunReport {
+  const outcome: AgentOutcome = input.outcome ?? { status: "timed_out", summary: "" };
   const graded: GradedRun = gradeRun(input.loaded.fixture, outcome, input.evidence, input.options.secrets);
   return {
     ...base,
     taskId: input.taskId,
-    actualStatus: outcome.estado,
+    actualStatus: outcome.status,
     elapsedMs: input.timing.now() - input.started,
     timedOut: input.timedOut,
     verdict: graded.verdict,
@@ -168,7 +168,7 @@ function finish(base: { id: string; nivel: string; file: string; expectedStatus:
       ...check,
       detail: redact(check.detail, input.options.secrets),
     })),
-    summary: redact(outcome.resumen, input.options.secrets),
+    summary: redact(outcome.summary, input.options.secrets),
   };
 }
 

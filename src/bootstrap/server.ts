@@ -2,9 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { AppConfig } from "./config.ts";
 import { ExecuteTask } from "../application/usecases/execute-task.ts";
 import { FailInterruptedTasks } from "../application/usecases/fail-interrupted-tasks.ts";
-import { GetTask } from "../application/usecases/get-task.ts";
 import { SubmitTask } from "../application/usecases/submit-task.ts";
-import { GetTaskHandler, SubmitTaskHandler } from "../application/handlers/task-handlers.ts";
 import type { Clock } from "../application/ports/clock.ts";
 import type { IdGenerator } from "../application/ports/id-generator.ts";
 import type { Logger } from "../application/ports/logger.ts";
@@ -109,13 +107,12 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): App 
     ids,
     timeoutMs: config.taskTimeoutMs,
   });
-  const getTask = new GetTask(repository);
   const failInterrupted = new FailInterruptedTasks({ repository, clock });
 
   const fetch = createRouter({
     bearerToken: config.bearerToken,
-    submitTask: new SubmitTaskHandler(submitTask),
-    getTask: new GetTaskHandler(getTask),
+    submitTask,
+    tasks: repository,
     logger,
   });
 

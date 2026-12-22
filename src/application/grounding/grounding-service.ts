@@ -7,7 +7,7 @@ import {
   type DecisionAnswer,
   type ScoreQuestion,
 } from "../../domain/decisions/decision.ts";
-import { findElement, type ControlKind, type Observation, type ObservedElement } from "../../domain/perception/observation.ts";
+import { findElement, type ElementKind, type Observation, type ObservedElement } from "../../domain/perception/observation.ts";
 import { callWithFallback, type ModelRoute } from "../models/route.ts";
 import type { DecisionOutput, DecisionRequest, EvidenceItem } from "../ports/decision-model.ts";
 import { ModelCallError } from "../ports/model-call-error.ts";
@@ -16,7 +16,7 @@ import type { ModelCallObserver } from "../ports/model-call-observer.ts";
 export const MAX_CHOICE_CANDIDATES = 40;
 export const MAX_EVIDENCE_ITEMS = 80;
 
-export const CONTROL_CANDIDATE_KINDS: readonly ControlKind[] = [
+export const CONTROL_CANDIDATE_KINDS: readonly ElementKind[] = [
   "button",
   "link",
   "tab",
@@ -25,7 +25,7 @@ export const CONTROL_CANDIDATE_KINDS: readonly ControlKind[] = [
   "checkbox",
   "dropdown",
 ];
-export const FIELD_CANDIDATE_KINDS: readonly ControlKind[] = ["text_field", "date_field", "dropdown", "checkbox"];
+export const FIELD_CANDIDATE_KINDS: readonly ElementKind[] = ["text_field", "date_field", "dropdown", "checkbox"];
 
 export type GroundingAbstention =
   | "no_candidates"
@@ -155,7 +155,7 @@ export class GroundingService {
 
   private async choose(input: GroundingRequestBase & {
     readonly intent: string;
-    readonly kinds: readonly ControlKind[];
+    readonly kinds: readonly ElementKind[];
     readonly questionId: string;
     readonly what: "control" | "field";
   }): Promise<GroundingOutcome<ObservedElement>> {

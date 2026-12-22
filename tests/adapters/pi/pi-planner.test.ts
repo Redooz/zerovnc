@@ -201,11 +201,13 @@ describe("PiAgentPlanner", () => {
 
   test("the planner prompt file is versioned", () => {
     const prompt = loadPlannerPrompt();
-    expect(prompt.version).toBe("planner.v3");
+    expect(prompt.version).toBe("planner.v4");
     expect(PLANNER_MAX_TOKENS).toBe(2_000);
     expect(prompt.text).toContain("verify_result");
     expect(prompt.text).toContain("revise the plan with set_plan");
     expect(prompt.text).toContain("Never write a condition about history");
+    expect(prompt.text).toContain("answer: <value>");
+    expect(prompt.text).toContain("in English");
     expect(prompt.text).not.toContain("prompt-version");
   });
 });

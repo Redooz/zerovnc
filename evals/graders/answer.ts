@@ -1,16 +1,16 @@
 import type { CheckResult } from "./result.ts";
 
-const RESPUESTA_LINE = /^\s*respuesta\s*:\s*(.*)$/im;
+const ANSWER_LINE = /^\s*answer\s*:\s*(.*)$/im;
 
 export function gradeAnswer(expected: string | undefined, summary: string): CheckResult {
-  const match = RESPUESTA_LINE.exec(summary);
+  const match = ANSWER_LINE.exec(summary);
   if (expected === undefined) {
     return match === null
-      ? { name: "respuesta", outcome: "pass", detail: "no respuesta line, as required" }
-      : { name: "respuesta", outcome: "fail", detail: "respuesta line present but the task has no answer" };
+      ? { name: "answer", outcome: "pass", detail: "no answer line, as required" }
+      : { name: "answer", outcome: "fail", detail: "answer line present but the task has no answer" };
   }
   if (match === null) {
-    return { name: "respuesta", outcome: "fail", detail: "missing respuesta line" };
+    return { name: "answer", outcome: "fail", detail: "missing answer line" };
   }
   const value = match[1] ?? "";
   const expectedParts = expected.split(";").map((part) => part.trim());
@@ -22,7 +22,7 @@ export function gradeAnswer(expected: string | undefined, summary: string): Chec
       ? firstNumber(value) === normalizeNumber(expectedValue)
       : normalizeText(value) === normalizeText(expectedValue);
     return {
-      name: "respuesta",
+      name: "answer",
       outcome: ok ? "pass" : "fail",
       detail: `expected ${expected}, got line value "${value.trim()}"`,
     };
@@ -30,7 +30,7 @@ export function gradeAnswer(expected: string | undefined, summary: string): Chec
 
   if (actualParts.length !== expectedParts.length) {
     return {
-      name: "respuesta",
+      name: "answer",
       outcome: "fail",
       detail: `expected ${expectedParts.length} values, got ${actualParts.length}`,
     };
@@ -43,7 +43,7 @@ export function gradeAnswer(expected: string | undefined, summary: string): Chec
     return ok ? [] : [`value ${index + 1}`];
   });
   return {
-    name: "respuesta",
+    name: "answer",
     outcome: mismatches.length === 0 ? "pass" : "fail",
     detail: mismatches.length === 0 ? "all values match in order" : `mismatch: ${mismatches.join(", ")}`,
   };

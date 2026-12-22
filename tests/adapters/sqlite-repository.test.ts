@@ -28,10 +28,10 @@ describe("SqliteTaskRepository", () => {
     const repo = new SqliteTaskRepository(db);
     const task = createTask({ id: "a", instruction: "Haz algo", now: NOW, timeoutMs: 1000 });
     await repo.save(task);
-    expect((await repo.findById("a"))?.status).toBe("en_curso");
-    await repo.save(finishTask(task, "terminada", "hecho", NOW));
+    expect((await repo.findById("a"))?.status).toBe("in_progress");
+    await repo.save(finishTask(task, "done", "hecho", NOW));
     const stored = await repo.findById("a");
-    expect(stored?.status).toBe("terminada");
+    expect(stored?.status).toBe("done");
     expect(stored?.summary).toBe("hecho");
     expect(stored?.instruction).toBe("Haz algo");
     expect(await repo.findById("missing")).toBeNull();
@@ -42,8 +42,8 @@ describe("SqliteTaskRepository", () => {
     const db = openDatabase(":memory:");
     const repo = new SqliteTaskRepository(db);
     const task = createTask({ id: "b", instruction: "x", now: NOW, timeoutMs: 1000 });
-    await repo.save(finishTask(task, "fallida", "motivo", NOW));
-    await expect(repo.save(finishTask(task, "terminada", "otro", NOW))).rejects.toBeInstanceOf(
+    await repo.save(finishTask(task, "failed", "motivo", NOW));
+    await expect(repo.save(finishTask(task, "done", "otro", NOW))).rejects.toBeInstanceOf(
       InvalidTaskTransitionError,
     );
     expect((await repo.findById("b"))?.summary).toBe("motivo");
@@ -54,7 +54,7 @@ describe("SqliteTaskRepository", () => {
     const db = openDatabase(":memory:");
     const repo = new SqliteTaskRepository(db);
     const running = createTask({ id: "r", instruction: "x", now: NOW, timeoutMs: 1000 });
-    const finished = finishTask(createTask({ id: "f", instruction: "x", now: NOW, timeoutMs: 1000 }), "terminada", "ok", NOW);
+    const finished = finishTask(createTask({ id: "f", instruction: "x", now: NOW, timeoutMs: 1000 }), "done", "ok", NOW);
     await repo.save(running);
     await repo.save(finished);
     expect((await repo.findInProgress()).map((t) => t.id)).toEqual(["r"]);
@@ -99,7 +99,7 @@ describe("task row mapper", () => {
     const path = tempDbPath();
     const first = openDatabase(path);
     await new SqliteTaskRepository(first).save(
-      finishTask(createTask({ id: "p", instruction: "x", now: NOW, timeoutMs: 1000 }), "terminada", "persistido", NOW),
+      finishTask(createTask({ id: "p", instruction: "x", now: NOW, timeoutMs: 1000 }), "done", "persistido", NOW),
     );
     first.close();
     const second = new Database(path, { strict: true });

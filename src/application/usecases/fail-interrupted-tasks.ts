@@ -3,7 +3,7 @@ import type { Clock } from "../ports/clock.ts";
 import type { TaskRepository } from "../ports/task-repository.ts";
 
 export const INTERRUPTED_BY_RESTART_SUMMARY =
-  "Tarea interrumpida por un reinicio del servicio; no se completó.";
+  "Task interrupted by a service restart; it was not completed.";
 
 export class FailInterruptedTasks {
   constructor(
@@ -16,7 +16,7 @@ export class FailInterruptedTasks {
   async execute(): Promise<number> {
     const pending = await this.deps.repository.findInProgress();
     for (const task of pending) {
-      const failed = finishTask(task, "fallida", INTERRUPTED_BY_RESTART_SUMMARY, this.deps.clock.now());
+      const failed = finishTask(task, "failed", INTERRUPTED_BY_RESTART_SUMMARY, this.deps.clock.now());
       await this.deps.repository.save(failed);
     }
     return pending.length;

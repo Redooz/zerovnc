@@ -74,20 +74,20 @@ async function run(
 
 const VERIFY_CONDITIONS = { goal: "Registrar a Ana", completion_conditions: ["Ana Torres appears in the client list"] };
 
-describe("the only path to terminada is current verification", () => {
-  test("terminada after verification passes with no input since", async () => {
+describe("the only path to done is current verification", () => {
+  test("done after verification passes with no input since", async () => {
     const r = await run(async (_input, cycle) => (cycle === 1 ? [{ name: "set_plan", args: VERIFY_CONDITIONS }, { name: "verify_result", args: {} }] : "end"));
     expect(r.outcome).toEqual({
       kind: "finished",
-      status: "terminada",
-      summary: "Tarea completada. Condiciones verificadas: Ana Torres appears in the client list.",
+      status: "done",
+      summary: "Task completed. Verified conditions: Ana Torres appears in the client list.",
     });
     expect(r.planner.cycles).toBe(1);
   });
 
   test("a planner that stops without a plan cannot complete the task: it stalls after two idle turns", async () => {
     const r = await run(async () => "end");
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: NO_PLAN_SUMMARY });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: NO_PLAN_SUMMARY });
     expect(r.planner.cycles).toBe(MAX_IDLE_CYCLES);
     expect(r.traces.map((t) => t.kind)).toContain("stalled");
     expect((r.planner.seen[1]!.at(-1) as { text: string }).text).toContain("Plan: none yet");
@@ -95,7 +95,7 @@ describe("the only path to terminada is current verification", () => {
 
   test("a planner that keeps working without ever verifying ends at the cycle limit", async () => {
     const r = await run(async () => [{ name: "observe_screen", args: {} }]);
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: MAX_CYCLES_SUMMARY });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: MAX_CYCLES_SUMMARY });
     expect(r.planner.cycles).toBe(MAX_CYCLES);
   });
 
@@ -106,7 +106,7 @@ describe("the only path to terminada is current verification", () => {
         return [{ name: "report_blocker", args: { reason: "no se comprobó el cambio" } }];
       },
     );
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: "La tarea no se pudo completar: no se comprobó el cambio" });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: "The task could not be completed: no se comprobó el cambio" });
     expect(inputsOf(r.desk.log).length).toBeGreaterThan(0);
   });
 
@@ -115,33 +115,33 @@ describe("the only path to terminada is current verification", () => {
       async (_input, cycle) => (cycle === 1 ? [{ name: "set_plan", args: VERIFY_CONDITIONS }, { name: "verify_result", args: {} }] : [{ name: "report_blocker", args: { reason: "falta el cliente" } }]),
       { level: "not_supported" },
     );
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: "La tarea no se pudo completar: falta el cliente" });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: "The task could not be completed: falta el cliente" });
     expect((r.planner.seen[1]!.at(-1) as { text: string }).text).toContain("not passed");
   });
 });
 
 describe("failures end the task with a reason and no hidden success", () => {
-  test("a blocker ends the task as fallida, with secrets redacted from the summary", async () => {
+  test("a blocker ends the task as failed, with secrets redacted from the summary", async () => {
     const r = await run(async () => [{ name: "report_blocker", args: { reason: `dos clientes llamados Ana; clave ${PASSWORD}` } }]);
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: "La tarea no se pudo completar: dos clientes llamados Ana; clave [redacted]" });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: "The task could not be completed: dos clientes llamados Ana; clave [redacted]" });
   });
 
   test("two planner failures in a row end the task", async () => {
     const r = await run(async () => "error");
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: PLANNER_FAILED_SUMMARY });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: PLANNER_FAILED_SUMMARY });
     expect(r.planner.cycles).toBe(2);
   });
 
   test("an unreadable screen three times in a row ends the task before any input", async () => {
     const r = await run(async () => "end", { elements: [] });
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: OBSERVE_FAILED_SUMMARY });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: OBSERVE_FAILED_SUMMARY });
     expect(r.planner.cycles).toBe(0);
     expect(inputsOf(r.desk.log)).toEqual([]);
   });
 
   test("a deadline that leaves too little time stops the task before observing or acting", async () => {
     const r = await run(async () => "end", { deadlineInMs: 1_000 });
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: DEADLINE_SUMMARY });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: DEADLINE_SUMMARY });
     expect(r.traces.map((t) => t.kind)).toContain("deadline_reached");
     expect(inputsOf(r.desk.log)).toEqual([]);
     expect(r.planner.cycles).toBe(0);
@@ -208,8 +208,8 @@ describe("recovery after a failed verification", () => {
     expect((r.planner.seen[1]!.at(-1) as { text: string }).text).toContain("Next: act to make the unsupported fact visible");
     expect(r.outcome).toEqual({
       kind: "finished",
-      status: "terminada",
-      summary: "Tarea completada. Condiciones verificadas: La lista filtrada se muestra.",
+      status: "done",
+      summary: "Task completed. Verified conditions: La lista filtrada se muestra.",
     });
     expect(r.planner.cycles).toBe(2);
   });
@@ -234,8 +234,8 @@ describe("the loop verifies when the planner stops", () => {
     const r = await run(async (_input, cycle) => (cycle === 1 ? [PLAN] : "end"), { level: "supported" });
     expect(r.outcome).toEqual({
       kind: "finished",
-      status: "terminada",
-      summary: "Tarea completada. Condiciones verificadas: La lista filtrada se muestra.",
+      status: "done",
+      summary: "Task completed. Verified conditions: La lista filtrada se muestra.",
     });
     const verification = r.traces.filter((t) => t.kind === "verification");
     expect(verification).toHaveLength(1);
@@ -244,7 +244,7 @@ describe("the loop verifies when the planner stops", () => {
 
   test("the loop's verdict is not the planner's claim: unsupported evidence keeps the task open and is shown to the planner", async () => {
     const r = await run(async (_input, cycle) => (cycle === 1 ? [PLAN] : [{ name: "report_blocker", args: { reason: "sin evidencia" } }]), { level: "partial" });
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: "La tarea no se pudo completar: sin evidencia" });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: "The task could not be completed: sin evidencia" });
     const state = (r.planner.seen[1]!.at(-1) as { text: string }).text;
     expect(state).toContain("not passed");
     expect(state).toContain("verify_result (automatic): ok");
@@ -254,7 +254,7 @@ describe("the loop verifies when the planner stops", () => {
     const r = await run(async (_input, cycle) => (cycle === 1 ? [PLAN] : "end"), { level: "partial" });
     expect(r.outcome.kind).toBe("finished");
     if (r.outcome.kind !== "finished") return;
-    expect(r.outcome.status).toBe("fallida");
+    expect(r.outcome.status).toBe("failed");
     expect(r.outcome.summary).toContain("La lista filtrada se muestra (partial)");
     expect(r.planner.cycles).toBe(3);
     expect(r.traces.filter((t) => t.kind === "verification")).toHaveLength(1);
@@ -270,7 +270,7 @@ describe("the loop verifies when the planner stops", () => {
       },
       { level: "partial" },
     );
-    expect(r.outcome).toEqual({ kind: "finished", status: "fallida", summary: "La tarea no se pudo completar: fin" });
+    expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: "The task could not be completed: fin" });
     expect(r.traces.map((t) => t.kind)).not.toContain("stalled");
   });
 });

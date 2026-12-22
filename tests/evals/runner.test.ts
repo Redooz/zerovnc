@@ -8,8 +8,8 @@ import { HttpAgentClient } from "../../evals/adapters/http-agent-client.ts";
 
 const PASSWORD = "pw-escritorio-424242";
 
-function loaded(id: string, estado: "terminada" | "fallida", extra: Record<string, unknown> = {}): LoadedFixture {
-  const raw = { id, nivel: "facil", instruccion: `tarea ${id}`, estado_esperado: estado, diff_esperado: [], ...extra };
+function loaded(id: string, status: "done" | "failed", extra: Record<string, unknown> = {}): LoadedFixture {
+  const raw = { id, level: "easy", instruction: `task ${id}`, expected_status: status, expected_diff: [], ...extra };
   return { fixture: PracticeFixtureSchema.parse(raw), raw, file: `${id}.json` };
 }
 
@@ -44,16 +44,16 @@ class FakeDesktop implements DesktopControl {
   }
 }
 
-const OK_EVIDENCE: AppStateEvidence = { kind: "checked", pass: true, checks: [{ nombre: "cambios esperados", ok: true }] };
+const OK_EVIDENCE: AppStateEvidence = { kind: "checked", pass: true, checks: [{ name: "expected changes", ok: true }] };
 const ACCESS = { url: "wss://d.example/websockify", password: PASSWORD };
 
 describe("runEvaluation", () => {
   test("polls until terminal, grades, and reports pass", async () => {
     const time = fakeTime();
-    const agent = new ScriptedAgent((i) => (i < 2 ? { estado: "en_curso", resumen: "" } : { estado: "terminada", resumen: "respuesta: 45" }));
+    const agent = new ScriptedAgent((i) => (i < 2 ? { status: "in_progress", summary: "" } : { status: "done", summary: "answer: 45" }));
     const desktop = new FakeDesktop(OK_EVIDENCE);
     const report = await runEvaluation({
-      fixtures: [loaded("E3", "terminada", { respuesta_esperada: "45" })],
+      fixtures: [loaded("E3", "done", { expected_answer: "45" })],
       agent,
       desktop,
       access: ACCESS,
@@ -67,14 +67,14 @@ describe("runEvaluation", () => {
     expect(desktop.resets).toBe(1);
     expect(report.counts).toEqual({ pass: 1, fail: 0, not_evaluated: 0 });
     expect(report.runs[0]?.elapsedMs).toBe(10_000);
-    expect(agent.submissions[0]).toEqual({ tarea: "tarea E3", escritorio: ACCESS });
+    expect(agent.submissions[0]).toEqual({ instruction: "task E3", desktop: ACCESS });
   });
 
   test("a task still running at the 5-minute limit is graded as failed and timed out", async () => {
     const time = fakeTime();
-    const agent = new ScriptedAgent(() => ({ estado: "en_curso", resumen: "" }));
+    const agent = new ScriptedAgent(() => ({ status: "in_progress", summary: "" }));
     const report = await runEvaluation({
-      fixtures: [loaded("E1", "terminada")],
+      fixtures: [loaded("E1", "done")],
       agent,
       desktop: new FakeDesktop(OK_EVIDENCE),
       access: ACCESS,
@@ -92,9 +92,9 @@ describe("runEvaluation", () => {
 
   test("without a desktop checker, the verdict is not_evaluated, not pass", async () => {
     const time = fakeTime();
-    const agent = new ScriptedAgent(() => ({ estado: "terminada", resumen: "Registrado." }));
+    const agent = new ScriptedAgent(() => ({ status: "done", summary: "Registered." }));
     const report = await runEvaluation({
-      fixtures: [loaded("E1", "terminada")],
+      fixtures: [loaded("E1", "done")],
       agent,
       desktop: null,
       access: ACCESS,
@@ -109,10 +109,10 @@ describe("runEvaluation", () => {
   test("a result that arrives after the limit does not count as success", async () => {
     const time = fakeTime();
     const agent = new ScriptedAgent(() => {
-      return time.now() >= 301_000 ? { estado: "terminada", resumen: "Hecho." } : { estado: "en_curso", resumen: "" };
+      return time.now() >= 301_000 ? { status: "done", summary: "Done." } : { status: "in_progress", summary: "" };
     });
     const report = await runEvaluation({
-      fixtures: [loaded("E1", "terminada")],
+      fixtures: [loaded("E1", "done")],
       agent,
       desktop: new FakeDesktop(OK_EVIDENCE),
       access: ACCESS,
@@ -135,9 +135,9 @@ describe("runEvaluation", () => {
       },
       check: async () => OK_EVIDENCE,
     };
-    const agent = new ScriptedAgent((i) => (i < 11 ? { estado: "en_curso", resumen: "" } : { estado: "terminada", resumen: "Hecho." }));
+    const agent = new ScriptedAgent((i) => (i < 11 ? { status: "in_progress", summary: "" } : { status: "done", summary: "Done." }));
     const report = await runEvaluation({
-      fixtures: [loaded("E1", "terminada")],
+      fixtures: [loaded("E1", "done")],
       agent,
       desktop,
       access: ACCESS,
@@ -153,9 +153,9 @@ describe("runEvaluation", () => {
 
   test("a failed reset means the task is not sent and is not_evaluated", async () => {
     const time = fakeTime();
-    const agent = new ScriptedAgent(() => ({ estado: "terminada", resumen: "" }));
+    const agent = new ScriptedAgent(() => ({ status: "done", summary: "" }));
     const report = await runEvaluation({
-      fixtures: [loaded("E1", "terminada")],
+      fixtures: [loaded("E1", "done")],
       agent,
       desktop: new FakeDesktop(OK_EVIDENCE, true),
       access: ACCESS,
@@ -170,8 +170,8 @@ describe("runEvaluation", () => {
   test("a rejected submission is graded as a failure", async () => {
     const time = fakeTime();
     const report = await runEvaluation({
-      fixtures: [loaded("E1", "terminada")],
-      agent: new ScriptedAgent(() => ({ estado: "terminada", resumen: "" }), true),
+      fixtures: [loaded("E1", "done")],
+      agent: new ScriptedAgent(() => ({ status: "done", summary: "" }), true),
       desktop: new FakeDesktop(OK_EVIDENCE),
       access: ACCESS,
       secrets: [PASSWORD],
@@ -184,10 +184,10 @@ describe("runEvaluation", () => {
 
   test("secrets never appear in the report, including check details", async () => {
     const time = fakeTime();
-    const leaky = `respuesta: ${PASSWORD}`;
+    const leaky = `answer: ${PASSWORD}`;
     const report = await runEvaluation({
-      fixtures: [loaded("E3", "terminada", { respuesta_esperada: "45" })],
-      agent: new ScriptedAgent(() => ({ estado: "terminada", resumen: leaky })),
+      fixtures: [loaded("E3", "done", { expected_answer: "45" })],
+      agent: new ScriptedAgent(() => ({ status: "done", summary: leaky })),
       desktop: new FakeDesktop(OK_EVIDENCE),
       access: ACCESS,
       secrets: [PASSWORD],
@@ -227,7 +227,7 @@ describe("HTTP agent client timeouts", () => {
       const client = new HttpAgentClient(`http://localhost:${server.port}`, "token-for-test-only-123", 10_000);
       const started = Date.now();
       const report = await runEvaluation({
-        fixtures: [loaded("E1", "terminada")],
+        fixtures: [loaded("E1", "done")],
         agent: client,
         desktop: null,
         access: ACCESS,
@@ -250,13 +250,13 @@ describe("HTTP agent client timeouts", () => {
       fetch: async (req) => {
         if (req.method === "POST") return Response.json({ task_id: "t1" });
         await Bun.sleep(600);
-        return Response.json({ estado: "terminada", resumen: "respuesta: 45" });
+        return Response.json({ status: "done", summary: "answer: 45" });
       },
     });
     try {
       const client = new HttpAgentClient(`http://localhost:${server.port}`, "token-for-test-only-123", 10_000);
       const report = await runEvaluation({
-        fixtures: [loaded("E3", "terminada", { respuesta_esperada: "45" })],
+        fixtures: [loaded("E3", "done", { expected_answer: "45" })],
         agent: client,
         desktop: new FakeDesktop(OK_EVIDENCE),
         access: ACCESS,
@@ -266,7 +266,7 @@ describe("HTTP agent client timeouts", () => {
       });
       const run = report.runs[0];
       expect(run?.timedOut).toBe(true);
-      expect(run?.actualStatus).not.toBe("terminada");
+      expect(run?.actualStatus).not.toBe("done");
       expect(run?.verdict).toBe("fail");
     } finally {
       server.stop(true);
@@ -277,9 +277,9 @@ describe("HTTP agent client timeouts", () => {
 
     const time = fakeTime();
     const sleeps: number[] = [];
-    const agent = new ScriptedAgent(() => ({ estado: "en_curso", resumen: "" }));
+    const agent = new ScriptedAgent(() => ({ status: "in_progress", summary: "" }));
     const report = await runEvaluation({
-      fixtures: [loaded("E1", "terminada")],
+      fixtures: [loaded("E1", "done")],
       agent,
       desktop: new FakeDesktop(OK_EVIDENCE),
       access: ACCESS,

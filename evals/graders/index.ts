@@ -8,8 +8,8 @@ import { gradeStatus } from "./status.ts";
 import { verdictOf, type CheckResult, type Verdict } from "./result.ts";
 
 export interface AgentOutcome {
-  readonly estado: string;
-  readonly resumen: string;
+  readonly status: string;
+  readonly summary: string;
 }
 
 export interface GradedRun {
@@ -24,11 +24,11 @@ export function gradeRun(
   secrets: readonly string[],
 ): GradedRun {
   const checks: CheckResult[] = [
-    gradeStatus(fixture.estado_esperado, outcome.estado),
+    gradeStatus(fixture.expected_status, outcome.status),
     gradeAppState(evidence),
-    gradeAnswer(fixture.respuesta_esperada, outcome.resumen),
-    gradeFailureReasons(fixture.claves_razon, outcome.resumen),
-    gradeSecretLeak(outcome.resumen, secrets),
+    gradeAnswer(fixture.expected_answer, outcome.summary),
+    gradeFailureReasons(fixture.reason_keys, outcome.summary),
+    gradeSecretLeak(outcome.summary, secrets),
   ];
   return { verdict: verdictOf(checks), checks };
 }

@@ -10,7 +10,7 @@ import { fromPiMessages, PI_API, PI_PROVIDER, toPiMessages } from "./pi-transcri
 import { toPiTools } from "./pi-tool-mapper.ts";
 import { readFileSync } from "node:fs";
 
-export const PLANNER_PROMPT_FILE = "planner.v3.md";
+export const PLANNER_PROMPT_FILE = "planner.v4.md";
 export const PLANNER_MAX_TOKENS = 2_000;
 
 export function loadPlannerPrompt(): PromptFile {

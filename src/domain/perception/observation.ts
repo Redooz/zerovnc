@@ -1,6 +1,6 @@
 import type { TaskId } from "../tasks/task.ts";
 
-export const CONTROL_KINDS = [
+export const ELEMENT_KINDS = [
   "button",
   "link",
   "tab",
@@ -19,7 +19,7 @@ export const CONTROL_KINDS = [
   "text",
   "other",
 ] as const;
-export type ControlKind = (typeof CONTROL_KINDS)[number];
+export type ElementKind = (typeof ELEMENT_KINDS)[number];
 
 export interface Box {
   readonly x: number;
@@ -42,7 +42,7 @@ export interface NumberedBox {
 export interface ObservedElement {
   readonly id: string;
   readonly label: string;
-  readonly kind: ControlKind;
+  readonly kind: ElementKind;
   readonly value: ElementValue;
   readonly box: Box;
   readonly visible: boolean;

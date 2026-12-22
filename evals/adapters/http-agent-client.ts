@@ -4,7 +4,7 @@ import type { AgentOutcome } from "../graders/index.ts";
 import type { AgentClient, RequestBudget } from "../ports.ts";
 
 const TaskAcceptedSchema = z.object({ task_id: z.string().min(1) });
-const TaskStatusSchema = z.object({ estado: z.string(), resumen: z.string() });
+const TaskStatusSchema = z.object({ status: z.string(), summary: z.string() });
 
 export class HttpAgentClient implements AgentClient {
   constructor(

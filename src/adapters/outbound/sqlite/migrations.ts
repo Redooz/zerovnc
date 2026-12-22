@@ -12,7 +12,7 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE TABLE tasks (
         id          TEXT PRIMARY KEY NOT NULL,
         instruction TEXT NOT NULL,
-        status      TEXT NOT NULL CHECK (status IN ('en_curso', 'terminada', 'fallida')),
+        status      TEXT NOT NULL CHECK (status IN ('in_progress', 'done', 'failed')),
         summary     TEXT NOT NULL DEFAULT '',
         created_at  TEXT NOT NULL,
         updated_at  TEXT NOT NULL,

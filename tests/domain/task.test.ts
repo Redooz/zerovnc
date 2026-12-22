@@ -6,7 +6,7 @@ import {
   isPastDeadline,
   TaskDomainError,
 } from "../../src/domain/tasks/task.ts";
-import { TaskSubmissionSchema } from "../../src/domain/tasks/contracts.ts";
+import { DesktopAccessSchema } from "../../src/domain/tasks/contracts.ts";
 
 const NOW = new Date("2026-10-10T12:00:00.000Z");
 
@@ -15,9 +15,9 @@ function newTask() {
 }
 
 describe("task entity", () => {
-  test("starts en_curso with trimmed instruction and a deadline", () => {
+  test("starts in_progress with trimmed instruction and a deadline", () => {
     const task = newTask();
-    expect(task.status).toBe("en_curso");
+    expect(task.status).toBe("in_progress");
     expect(task.instruction).toBe("Registra al cliente X");
     expect(task.summary).toBe("");
     expect(task.deadlineAt.toISOString()).toBe("2026-10-10T12:05:00.000Z");
@@ -29,26 +29,26 @@ describe("task entity", () => {
     expect(() => createTask({ id: "a", instruction: "x", now: NOW, timeoutMs: 0 })).toThrow(TaskDomainError);
   });
 
-  test("en_curso moves to terminada or fallida with a summary", () => {
+  test("in_progress moves to done or failed with a summary", () => {
     const later = new Date(NOW.getTime() + 1000);
-    const done = finishTask(newTask(), "terminada", " listo ", later);
-    expect(done.status).toBe("terminada");
+    const done = finishTask(newTask(), "done", " listo ", later);
+    expect(done.status).toBe("done");
     expect(done.summary).toBe("listo");
     expect(done.finishedAt?.getTime()).toBe(later.getTime());
-    const failed = finishTask(newTask(), "fallida", "motivo", later);
-    expect(failed.status).toBe("fallida");
+    const failed = finishTask(newTask(), "failed", "motivo", later);
+    expect(failed.status).toBe("failed");
   });
 
   test("refuses any transition out of a terminal state", () => {
-    const done = finishTask(newTask(), "terminada", "ok", NOW);
-    expect(() => finishTask(done, "fallida", "cambio", NOW)).toThrow(InvalidTaskTransitionError);
-    expect(() => finishTask(done, "terminada", "otra vez", NOW)).toThrow(InvalidTaskTransitionError);
-    const failed = finishTask(newTask(), "fallida", "motivo", NOW);
-    expect(() => finishTask(failed, "terminada", "ok", NOW)).toThrow(InvalidTaskTransitionError);
+    const done = finishTask(newTask(), "done", "ok", NOW);
+    expect(() => finishTask(done, "failed", "cambio", NOW)).toThrow(InvalidTaskTransitionError);
+    expect(() => finishTask(done, "done", "otra vez", NOW)).toThrow(InvalidTaskTransitionError);
+    const failed = finishTask(newTask(), "failed", "motivo", NOW);
+    expect(() => finishTask(failed, "done", "ok", NOW)).toThrow(InvalidTaskTransitionError);
   });
 
   test("a finished task needs a non-empty summary", () => {
-    expect(() => finishTask(newTask(), "terminada", "  ", NOW)).toThrow(TaskDomainError);
+    expect(() => finishTask(newTask(), "done", "  ", NOW)).toThrow(TaskDomainError);
   });
 
   test("deadline is inclusive at the limit", () => {
@@ -58,23 +58,16 @@ describe("task entity", () => {
   });
 });
 
-describe("task submission contract", () => {
-  const valid = {
-    tarea: "Registra al cliente X",
-    escritorio: { url: "wss://escritorio.example/websockify", password: "secreto" },
-  };
+describe("desktop access contract", () => {
+  const valid = { url: "wss://escritorio.example/websockify", password: "secreto" };
 
-  test("accepts a valid request", () => {
-    expect(TaskSubmissionSchema.safeParse(valid).success).toBe(true);
+  test("accepts a valid websocket desktop access object", () => {
+    expect(DesktopAccessSchema.safeParse(valid).success).toBe(true);
   });
 
-  test("rejects non-websocket desktop URLs and empty fields", () => {
-    expect(
-      TaskSubmissionSchema.safeParse({ ...valid, escritorio: { ...valid.escritorio, url: "https://x.example" } })
-        .success,
-    ).toBe(false);
-    expect(TaskSubmissionSchema.safeParse({ ...valid, tarea: "   " }).success).toBe(false);
-    expect(TaskSubmissionSchema.safeParse({ ...valid, escritorio: { url: valid.escritorio.url, password: "" } }).success).toBe(false);
-    expect(TaskSubmissionSchema.safeParse({ tarea: "x" }).success).toBe(false);
+  test("rejects non-websocket desktop URLs and empty passwords", () => {
+    expect(DesktopAccessSchema.safeParse({ ...valid, url: "https://x.example" }).success).toBe(false);
+    expect(DesktopAccessSchema.safeParse({ url: valid.url, password: "" }).success).toBe(false);
+    expect(DesktopAccessSchema.safeParse({}).success).toBe(false);
   });
 });

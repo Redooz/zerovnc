@@ -4,7 +4,7 @@ import type { DesktopControl } from "../ports.ts";
 
 const CheckResponseSchema = z.object({
   pass: z.boolean(),
-  checks: z.array(z.object({ nombre: z.string(), ok: z.boolean() })),
+  checks: z.array(z.object({ name: z.string(), ok: z.boolean() })),
 });
 
 export class HttpDesktopControl implements DesktopControl {

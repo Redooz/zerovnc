@@ -68,8 +68,8 @@ function config(overrides: Partial<AppConfig> = {}): AppConfig {
 }
 
 const validBody = {
-  tarea: "Registra al cliente Papelería Los Andes, NIT 901234567, teléfono 3157654321, ciudad Pereira.",
-  escritorio: { url: "wss://escritorio.example/websockify", password: DESKTOP_PASSWORD },
+  instruction: "Register client Papelería Los Andes, NIT 901234567, phone 3157654321, city Pereira.",
+  desktop: { url: "wss://desktop.example/websockify", password: DESKTOP_PASSWORD },
 };
 
 function call(app: App, path: string, init: RequestInit = {}, token: string | null = TOKEN): Promise<Response> {
@@ -82,10 +82,10 @@ function post(app: App, body: unknown, token: string | null = TOKEN): Promise<Re
   return call(app, "/tasks", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }, token);
 }
 
-async function waitForTerminal(app: App, taskId: string): Promise<{ estado: string; resumen: string }> {
+async function waitForTerminal(app: App, taskId: string): Promise<{ status: string; summary: string }> {
   for (let i = 0; i < 200; i++) {
-    const body = (await (await call(app, `/tasks/${taskId}`)).json()) as { estado: string; resumen: string };
-    if (body.estado !== "en_curso") return body;
+    const body = (await (await call(app, `/tasks/${taskId}`)).json()) as { status: string; summary: string };
+    if (body.status !== "in_progress") return body;
     await Bun.sleep(5);
   }
   throw new Error("task did not finish");
@@ -129,11 +129,11 @@ describe("POST /tasks", () => {
   });
 
   test("rejects invalid bodies without echoing the password", async () => {
-    const bad = { tarea: "x", escritorio: { url: "https://no-ws.example", password: DESKTOP_PASSWORD } };
+    const bad = { instruction: "x", desktop: { url: "https://no-ws.example", password: DESKTOP_PASSWORD } };
     const response = await post(app, bad);
     expect(response.status).toBe(400);
     const text = await response.text();
-    expect(text).toContain("escritorio.url");
+    expect(text).toContain("desktop.url");
     expect(text).not.toContain(DESKTOP_PASSWORD);
   });
 
@@ -142,7 +142,7 @@ describe("POST /tasks", () => {
     expect(malformed.status).toBe(400);
     const oversized = await call(app, "/tasks", {
       method: "POST",
-      body: JSON.stringify({ tarea: "x".repeat(70_000), escritorio: validBody.escritorio }),
+      body: JSON.stringify({ instruction: "x".repeat(70_000), desktop: validBody.desktop }),
     });
     expect(oversized.status).toBe(413);
   });
@@ -153,11 +153,11 @@ describe("POST /tasks", () => {
 });
 
 describe("GET /tasks/{id}", () => {
-  test("returns en_curso and then a terminal status with a summary", async () => {
+  test("returns in_progress and then a terminal status with a summary", async () => {
     const accepted = (await (await post(app, validBody)).json()) as { task_id: string };
     const final = await waitForTerminal(app, accepted.task_id);
-    expect(final.estado).toBe("fallida");
-    expect(final.resumen).toBe("La tarea no se pudo completar: prueba");
+    expect(final.status).toBe("failed");
+    expect(final.summary).toBe("The task could not be completed: prueba");
   });
 
   test("never includes the desktop password in any response", async () => {
@@ -183,7 +183,7 @@ describe("shutdown and restart", () => {
     app = createApp(config(), { logger: silentLogger, clock, ...stubs });
   });
 
-  test("tasks interrupted by a restart become fallida, and terminal tasks are kept", async () => {
+  test("tasks interrupted by a restart become failed, and terminal tasks are kept", async () => {
     dir = mkdtempSync(join(tmpdir(), "zerovnc-restart-"));
     const path = join(dir, "agent.sqlite");
 
@@ -193,15 +193,15 @@ describe("shutdown and restart", () => {
     const repo = new SqliteTaskRepository(first.database);
     await repo.save(createTask({ id: "running", instruction: "x", now: clock.now(), timeoutMs: 300_000 }));
     const { finishTask } = await import("../../src/domain/tasks/task.ts");
-    await repo.save(finishTask(createTask({ id: "done", instruction: "x", now: clock.now(), timeoutMs: 1 }), "terminada", "ya estaba", clock.now()));
+    await repo.save(finishTask(createTask({ id: "done", instruction: "x", now: clock.now(), timeoutMs: 1 }), "done", "already finished", clock.now()));
     await first.shutdown();
 
     const second = createApp(config({ databasePath: path }), { logger: silentLogger, clock, ...stubs });
     expect(await second.recoverInterruptedTasks()).toBe(1);
     const running = await call(second, "/tasks/running");
-    expect(await running.json()).toEqual({ estado: "fallida", resumen: INTERRUPTED_BY_RESTART_SUMMARY });
+    expect(await running.json()).toEqual({ status: "failed", summary: INTERRUPTED_BY_RESTART_SUMMARY });
     const done = await call(second, "/tasks/done");
-    expect(await done.json()).toEqual({ estado: "terminada", resumen: "ya estaba" });
+    expect(await done.json()).toEqual({ status: "done", summary: "already finished" });
     await second.shutdown();
     app = createApp(config(), { logger: silentLogger, clock, ...stubs });
   });

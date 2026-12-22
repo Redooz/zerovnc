@@ -101,7 +101,7 @@ const CLICK_THEN_VERIFY = (cycle: number): readonly ToolCallSpec[] | "end" =>
 describe("what a verified task teaches", () => {
   test("a verified task stores one note with the UI targets it acted on", async () => {
     const run = await runTask({ plan: CLICK_THEN_VERIFY });
-    expect(run.status).toBe("terminada");
+    expect(run.status).toBe("done");
     expect(run.notes).toHaveLength(1);
     expect(run.notes[0]!.steps).toEqual(['clicked "Guardar"']);
   });
@@ -115,7 +115,7 @@ describe("what a verified task teaches", () => {
             ? [{ name: "select_record", args: { identity: "Ana Torres Ruiz" } }]
             : [{ name: "verify_result", args: {} }],
     });
-    expect(run.status).toBe("terminada");
+    expect(run.status).toBe("done");
     expect(run.notes[0]!.steps).toEqual(['filled in "Nombre"']);
     const text = JSON.stringify(run.notes);
     expect(text).not.toContain("Ana Torres");
@@ -126,13 +126,13 @@ describe("what a verified task teaches", () => {
 
   test("a failed task teaches nothing", async () => {
     const run = await runTask({ plan: () => [{ name: "report_blocker", args: { reason: "ambiguo" } }] });
-    expect(run.status).toBe("fallida");
+    expect(run.status).toBe("failed");
     expect(run.notes).toHaveLength(0);
   });
 
   test("with learning off nothing is written", async () => {
     const run = await runTask({ plan: CLICK_THEN_VERIFY, learning: false });
-    expect(run.status).toBe("terminada");
+    expect(run.status).toBe("done");
     expect(run.notes).toHaveLength(0);
   });
 

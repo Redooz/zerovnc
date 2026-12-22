@@ -2,12 +2,12 @@ import type { CheckResult } from "./result.ts";
 
 export function gradeFailureReasons(keys: readonly string[], summary: string): CheckResult {
   if (keys.length === 0) {
-    return { name: "razon", outcome: "pass", detail: "no failure reasons required" };
+    return { name: "reason", outcome: "pass", detail: "no failure reasons required" };
   }
   const haystack = squash(summary);
   const missing = keys.filter((key) => !haystack.includes(squash(key)));
   return {
-    name: "razon",
+    name: "reason",
     outcome: missing.length === 0 ? "pass" : "fail",
     detail: missing.length === 0 ? "all reason keys named" : `missing: ${missing.join(", ")}`,
   };

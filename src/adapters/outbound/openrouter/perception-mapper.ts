@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ModelCallError } from "../../../application/ports/model-call-error.ts";
 import type { PerceptionDraft } from "../../../application/ports/perception-model.ts";
-import { CONTROL_KINDS, observationIssues, type ElementRelation, type ObservedElement } from "../../../domain/perception/observation.ts";
+import { ELEMENT_KINDS, observationIssues, type ElementRelation, type ObservedElement } from "../../../domain/perception/observation.ts";
 import { stripJsonFence } from "./json-text.ts";
 
 const BoxSchema = z.object({
@@ -21,7 +21,7 @@ const ValueSchema = z.discriminatedUnion("state", [
 const ElementSchema = z.object({
   id: z.string(),
   label: z.string(),
-  kind: z.enum(CONTROL_KINDS),
+  kind: z.enum(ELEMENT_KINDS),
   value: ValueSchema,
   box: BoxSchema,
   visible: z.boolean(),

@@ -69,7 +69,7 @@ export class DesktopExecutor {
     this.timing = options.timing ?? { clickHoldMs: CLICK_HOLD_MS, repaintMs: REPAINT_WINDOW_MS, keyGapMs: KEY_GAP_MS };
   }
 
-  get latestObservation(): Screenshot | null {
+  get latestScreenshot(): Screenshot | null {
     return this.latest;
   }
 
