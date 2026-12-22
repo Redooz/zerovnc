@@ -1,45 +1,39 @@
-import { DesktopError } from "../../domain/desktop/errors.ts";
 import type { TraceEventKind } from "../../domain/execution/types.ts";
 import type { DesktopAccess } from "../../domain/tasks/contracts.ts";
-import { finishTask, isTerminal, type Task, type TaskId, type TerminalStatus } from "../../domain/tasks/task.ts";
-import { DesktopExecutor } from "../desktop/desktop-executor.ts";
-import { DesktopOwnership, DesktopOwnershipError, type DesktopLease } from "../desktop/desktop-ownership.ts";
-import { PerceiveScreen, type PerceiveScreenDeps } from "../perception/perceive-screen.ts";
-import { PerceptionFrameCache } from "../perception/frame-cache.ts";
-import { GroundingService, type GroundingDeps } from "../grounding/grounding-service.ts";
-import { runAgentLoop, DEADLINE_SUMMARY } from "../agent/agent-loop.ts";
-import { createTaskToolSet, type DesktopToolDeps } from "../tools/desktop-tools.ts";
-import { TaskRunState } from "../tools/run-state.ts";
-import { appKeyOf } from "../knowledge/knowledge.ts";
-import type { KnowledgeNote, KnowledgeRepository } from "../ports/knowledge-repository.ts";
+import { finishTask, isTerminal, type Task, type TaskId } from "../../domain/tasks/task.ts";
+import { runAgentLoop } from "../agent/agent-loop.ts";
+import type { ExecutorTiming } from "../desktop/desktop-executor.ts";
+import { DesktopOwnership, type DesktopLease } from "../desktop/desktop-ownership.ts";
+import type { PerceptionFrameCache } from "../perception/frame-cache.ts";
 import type { ArtifactStore } from "../ports/artifact-store.ts";
-import type { AgentPlanner } from "../ports/agent-planner.ts";
 import type { Clock } from "../ports/clock.ts";
 import type { DesktopSession, DesktopSessionFactory } from "../ports/desktop-session.ts";
 import type { IdGenerator } from "../ports/id-generator.ts";
-import type { ModelCallEvent } from "../ports/model-call-observer.ts";
 import type { TaskRepository } from "../ports/task-repository.ts";
 import { TraceRecorder } from "../trace/trace-recorder.ts";
+import {
+  buildTaskRuntime,
+  failTaskAfterError,
+  loadLearnedNotes,
+  outcomeForQueueError,
+  outcomeForRunError,
+  outcomeFromLoop,
+  saveLearnedNote,
+  TRACE_FLUSH_BEFORE_STATUS_MS,
+  traceModelCallEvent,
+  type AgentRuntime,
+  type TaskOutcome,
+} from "./task-runtime.ts";
 
-export const CANCELLED_SUMMARY = "Task interrupted: the service is shutting down.";
-export const INTERNAL_ERROR_SUMMARY = "Internal error during execution; the task was not completed.";
-export const EXPIRED_QUEUE_SUMMARY =
-  "The task expired while waiting for the desktop; no actions were sent to the desktop.";
-export { DEADLINE_SUMMARY } from "../agent/agent-loop.ts";
-
-export const MAX_NOTES_PER_TASK = 5;
-
-export const TRACE_FLUSH_BEFORE_STATUS_MS = 2_000;
-
-export interface AgentRuntime {
-  readonly planner: AgentPlanner;
-  readonly perception: Omit<PerceiveScreenDeps, "cache" | "observe">;
-  readonly perceptionCacheVersion: string;
-  readonly grounding: Omit<GroundingDeps, "observe">;
-  readonly frameCache: { readonly maxEntries: number; readonly ttlMs: number };
-  readonly knowledge?: KnowledgeRepository;
-  readonly learning?: boolean;
-}
+export {
+  CANCELLED_SUMMARY,
+  DEADLINE_SUMMARY,
+  EXPIRED_QUEUE_SUMMARY,
+  INTERNAL_ERROR_SUMMARY,
+  MAX_NOTES_PER_TASK,
+  TRACE_FLUSH_BEFORE_STATUS_MS,
+  type AgentRuntime,
+} from "./task-runtime.ts";
 
 export interface ExecuteTaskInput {
   readonly taskId: TaskId;
@@ -56,12 +50,7 @@ export interface ExecuteTaskDeps {
   readonly trace: TraceRecorder;
   readonly artifacts: ArtifactStore;
   readonly agent: AgentRuntime;
-}
-
-interface TaskOutcome {
-  readonly status: TerminalStatus;
-  readonly summary: string;
-  readonly note?: { readonly steps: readonly string[]; readonly screenKey: string };
+  readonly executorTiming?: ExecutorTiming;
 }
 
 export class ExecuteTask {
@@ -71,21 +60,15 @@ export class ExecuteTask {
 
   async execute(input: ExecuteTaskInput): Promise<void> {
     try {
-      this.trace(input.taskId, "task_received", {});
+      this.record(input.taskId, "task_received", {});
       const task = await this.deps.repository.findById(input.taskId);
-      if (task === null || isTerminal(task.status)) {
-        return;
-      }
+      if (task === null || isTerminal(task.status)) return;
       this.deps.trace.addSecret(task.id, input.desktop.password);
-      const taskSpan = this.trace(task.id, "task_started", {});
-      this.taskSpans.set(task.id, taskSpan);
+      this.taskSpans.set(task.id, this.record(task.id, "task_started", {}));
       const outcome = await this.runOnDesktop(task, input);
-      this.trace(task.id, "task_finished", { status: outcome.status, summary: outcome.summary });
-      await this.deps.trace.flush(TRACE_FLUSH_BEFORE_STATUS_MS);
-      await this.deps.repository.save(finishTask(task, outcome.status, outcome.summary, this.deps.clock.now()));
-      await this.remember(task.id, input.desktop.url, outcome);
+      await this.finish(task, input.desktop, outcome);
     } catch (error) {
-      await this.failAfterError(input.taskId);
+      await failTaskAfterError(this.deps.repository, this.deps.clock, input.taskId);
       throw error;
     } finally {
       this.deps.trace.forgetSecrets(input.taskId);
@@ -93,9 +76,16 @@ export class ExecuteTask {
     }
   }
 
+  private async finish(task: Task, desktop: DesktopAccess, outcome: TaskOutcome): Promise<void> {
+    this.record(task.id, "task_finished", { status: outcome.status, summary: outcome.summary });
+    await this.deps.trace.flush(TRACE_FLUSH_BEFORE_STATUS_MS);
+    await this.deps.repository.save(finishTask(task, outcome.status, outcome.summary, this.deps.clock.now()));
+    await saveLearnedNote(this.deps.agent, task.id, desktop, outcome, this.record);
+  }
+
   private async runOnDesktop(task: Task, input: ExecuteTaskInput): Promise<TaskOutcome> {
     const requestedAt = this.deps.clock.now().getTime();
-    this.trace(task.id, "desktop_queued", {});
+    this.record(task.id, "desktop_queued", {});
     let lease: DesktopLease;
     try {
       lease = await this.deps.ownership.acquire({
@@ -104,183 +94,48 @@ export class ExecuteTask {
         signal: input.signal,
       });
     } catch (error) {
-      if (error instanceof DesktopOwnershipError) {
-        if (error.reason === "expired") {
-          this.trace(task.id, "desktop_expired", {});
-          this.trace(task.id, "deadline_reached", { while: "queued" });
-          return { status: "failed", summary: EXPIRED_QUEUE_SUMMARY };
-        }
-        this.trace(task.id, "cancelled", { while: "queued" });
-        return { status: "failed", summary: CANCELLED_SUMMARY };
-      }
-      throw error;
+      return outcomeForQueueError(error, task.id, this.record);
     }
 
-    this.trace(task.id, "desktop_acquired", { waited_ms: this.deps.clock.now().getTime() - requestedAt });
+    this.record(task.id, "desktop_acquired", { waited_ms: this.deps.clock.now().getTime() - requestedAt });
     let session: DesktopSession | null = null;
     let frameCache: PerceptionFrameCache | null = null;
     try {
       session = await this.deps.sessions.connect(input.desktop, lease.signal);
-      this.trace(task.id, "desktop_connected", { screen: session.screen });
-      const executor = new DesktopExecutor({
-        session,
-        clock: this.deps.clock,
-        ids: this.deps.ids,
-        screen: session.screen,
-        signal: lease.signal,
-        deadlineAt: task.deadlineAt,
-        trace: {
-          taskId: task.id,
-          recorder: this.deps.trace,
-          artifacts: this.deps.artifacts,
-          parentSpanId: this.taskSpans.get(task.id) ?? null,
-        },
-      });
-      frameCache = new PerceptionFrameCache({ ...this.deps.agent.frameCache, clock: this.deps.clock });
-      const toolDeps = this.toolDeps(task, executor, frameCache, lease.signal);
-      const tools = createTaskToolSet(toolDeps, {
-        now: () => this.deps.clock.now().getTime(),
-        onInvocation: (record) => {
-          if (record.subject !== undefined && record.status === "ok") toolDeps.state.noteActed(record.subject);
-          this.trace(task.id, "tool_invocation", {
-            tool: record.tool,
-            invocation_id: record.invocationId,
-            tool_version: record.version,
-            status: record.status,
-            message: record.message,
-            reason: record.reason,
-            duration_ms: record.durationMs,
-          });
-        },
-      });
-      const notes = await this.learnedNotes(task.id, input.desktop.url);
-
-      const outcome = await runAgentLoop({
+      this.record(task.id, "desktop_connected", { screen: session.screen });
+      const runtime = buildTaskRuntime(this.deps, task, session, lease.signal, this.taskSpans.get(task.id) ?? null, this.record);
+      frameCache = runtime.frameCache;
+      const notes = await loadLearnedNotes(this.deps.agent, input.desktop.url);
+      const loopOutcome = await runAgentLoop({
         instruction: task.instruction,
         planner: this.deps.agent.planner,
-        tools,
-        toolDeps,
+        tools: runtime.tools,
+        toolDeps: runtime.toolDeps,
         clock: this.deps.clock,
         signal: lease.signal,
         deadlineAt: task.deadlineAt,
         trace: (kind, payload) => {
-          this.trace(task.id, kind as TraceEventKind, payload);
+          this.record(task.id, kind as TraceEventKind, payload);
         },
-        onModelCall: (event) => this.traceModelCall(task.id, event),
+        onModelCall: (event) => traceModelCallEvent(this.record, task.id, event),
         secrets: [input.desktop.password],
         notes,
       });
-      if (outcome.kind === "stopped") {
-        return { status: "failed", summary: this.summaryAfterAbort(task.id, lease.signal) };
-      }
-      const note =
-        outcome.status === "done" && toolDeps.state.startScreenKey !== null && toolDeps.state.actedSubjects.length > 0
-          ? { steps: [...toolDeps.state.actedSubjects], screenKey: toolDeps.state.startScreenKey }
-          : undefined;
-      return { status: outcome.status, summary: outcome.summary, note };
+      return outcomeFromLoop(loopOutcome, task.id, lease.signal, runtime.toolDeps.state, this.record);
     } catch (error) {
-      if (lease.signal.aborted) return { status: "failed", summary: this.summaryAfterAbort(task.id, lease.signal) };
-      if (error instanceof DesktopError) {
-        this.trace(task.id, "error", { reason: error.kind });
-        return {
-          status: "failed",
-          summary: `The desktop did not respond properly (${error.kind}); no actions were taken.`,
-        };
-      }
-      throw error;
+      return outcomeForRunError(error, task.id, lease.signal, this.record);
     } finally {
       frameCache?.clear();
       if (session !== null) {
         await session.close().catch(() => undefined);
-        this.trace(task.id, "desktop_disconnected", {});
+        this.record(task.id, "desktop_disconnected", {});
       }
       lease.release();
-      this.trace(task.id, "desktop_released", {});
+      this.record(task.id, "desktop_released", {});
     }
   }
 
-  private toolDeps(task: Task, executor: DesktopExecutor, frameCache: PerceptionFrameCache, signal: AbortSignal): DesktopToolDeps & { state: TaskRunState } {
-    const { agent } = this.deps;
-    const observe = (event: ModelCallEvent): void => this.traceModelCall(task.id, event);
-    const perception = new PerceiveScreen({
-      ...agent.perception,
-      observe,
-      cache: { store: frameCache, version: agent.perceptionCacheVersion },
-    });
-    const grounding = new GroundingService({ ...agent.grounding, observe });
-    const state = new TaskRunState();
-    return {
-      taskId: task.id,
-      executor,
-      perception,
-      grounding,
-      state,
-      clock: this.deps.clock,
-      deadlineAt: task.deadlineAt,
-      signal,
-    };
-  }
-
-  private async remember(taskId: TaskId, desktopUrl: string, outcome: TaskOutcome): Promise<void> {
-    const repository = this.deps.agent.knowledge;
-    if (repository === undefined || this.deps.agent.learning !== true || outcome.note === undefined) return;
-    try {
-      await repository.save({ appKey: appKeyOf(desktopUrl), screenKey: outcome.note.screenKey, steps: outcome.note.steps, taskId });
-      this.trace(taskId, "knowledge_saved", { steps: outcome.note.steps.length });
-    } catch (error) {
-      this.trace(taskId, "knowledge_error", { reason: error instanceof Error ? error.name : "unknown" });
-    }
-  }
-
-  private async learnedNotes(_taskId: TaskId, desktopUrl: string): Promise<readonly KnowledgeNote[]> {
-    const repository = this.deps.agent.knowledge;
-    if (repository === undefined || this.deps.agent.learning !== true) return [];
-    try {
-      return await repository.forApp(appKeyOf(desktopUrl), MAX_NOTES_PER_TASK);
-    } catch {
-      return [];
-    }
-  }
-
-  private traceModelCall(taskId: TaskId, event: ModelCallEvent): void {
-    this.trace(taskId, "model_call", {
-      role: event.role,
-      observation_id: event.observationId,
-      question_id: event.questionId,
-      configured_model: event.configuredModel,
-      served_by: event.servedBy,
-      prompt_version: event.promptVersion,
-      fallback_reason: event.fallbackReason,
-      prompt_tokens: event.promptTokens,
-      completion_tokens: event.completionTokens,
-      cost_usd: event.costUsd,
-      latency_ms: event.latencyMs,
-      outcome: event.outcome,
-      failure: event.failure,
-    });
-  }
-
-  private summaryAfterAbort(taskId: TaskId, signal: AbortSignal): string {
-    const reason = signal.reason;
-    if (reason instanceof DesktopError && reason.kind === "timeout") {
-      this.trace(taskId, "deadline_reached", { while: "active" });
-      return DEADLINE_SUMMARY;
-    }
-    this.trace(taskId, "cancelled", { while: "active" });
-    return CANCELLED_SUMMARY;
-  }
-
-  private trace(taskId: TaskId, kind: TraceEventKind, payload: Record<string, unknown>): string {
+  private readonly record = (taskId: TaskId, kind: TraceEventKind, payload: Record<string, unknown>): string => {
     return this.deps.trace.record({ taskId, kind, payload });
-  }
-
-  private async failAfterError(taskId: TaskId): Promise<void> {
-    try {
-      const task = await this.deps.repository.findById(taskId);
-      if (task !== null && !isTerminal(task.status)) {
-        await this.deps.repository.save(finishTask(task, "failed", INTERNAL_ERROR_SUMMARY, this.deps.clock.now()));
-      }
-    } catch {
-    }
-  }
+  };
 }

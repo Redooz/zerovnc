@@ -1,12 +1,17 @@
-import { createObservation, ObservationError, type Observation } from "../../domain/perception/observation.ts";
 import type { Screenshot } from "../../domain/desktop/screenshot.ts";
+import { createObservation, ObservationError, type Observation } from "../../domain/perception/observation.ts";
 import type { TaskId } from "../../domain/tasks/task.ts";
-import type { ModelRoute } from "../models/route.ts";
-import { callWithFallback } from "../models/route.ts";
-import type { PerceptionOutput, PerceptionRequest } from "../ports/perception-model.ts";
+import { callWithFallback, type ModelRoute } from "../models/route.ts";
 import { ModelCallError } from "../ports/model-call-error.ts";
 import type { ModelCallObserver } from "../ports/model-call-observer.ts";
-import { PerceptionFrameCache } from "./frame-cache.ts";
+import type { PerceptionOutput, PerceptionRequest } from "../ports/perception-model.ts";
+import {
+  buildPerceptionFailedEvent,
+  buildPerceptionOkEvent,
+  lookupCachedPerception,
+  rebindCachedOutput,
+  type PerceptionCacheConfig,
+} from "./perception-telemetry.ts";
 
 export type AbstentionReason = "model_failed" | "unreadable_output" | "no_grounded_elements";
 
@@ -32,7 +37,7 @@ export interface PerceiveScreenDeps {
   readonly fallback: ModelRoute<PerceptionRequest, PerceptionOutput>;
   readonly timeoutMs: number;
   readonly observe?: ModelCallObserver;
-  readonly cache?: { readonly store: PerceptionFrameCache; readonly version: string };
+  readonly cache?: PerceptionCacheConfig;
 }
 
 export interface PerceiveInput {
@@ -51,67 +56,49 @@ export class PerceiveScreen {
       signal: input.signal,
       timeoutMs: this.deps.timeoutMs,
     };
+    const lookup = lookupCachedPerception(this.deps.cache, input.screenshot, [
+      this.deps.primary.model,
+      this.deps.fallback.model,
+    ]);
+    const resolved =
+      lookup.cached !== null
+        ? rebindCachedOutput(lookup.cached)
+        : await this.callModels(request, lookup.cacheState);
+    if ("status" in resolved) return resolved;
 
-    const cache = this.deps.cache;
-    const key = cache === undefined ? null : PerceptionFrameCache.keyFor(input.screenshot, [this.deps.primary.model, this.deps.fallback.model], cache.version);
-    const cached = cache !== undefined && key !== null ? cache.store.get(key) : null;
+    this.deps.observe?.(
+      buildPerceptionOkEvent(
+        request.observationId,
+        this.deps.primary.model,
+        resolved.result,
+        resolved.fallbackReason,
+        lookup.cacheState,
+      ),
+    );
+    return this.buildOutcome(input, resolved.result, resolved.fallbackReason, lookup.key, lookup.cacheState);
+  }
 
-    let result: PerceptionOutput;
-    let fallbackReason: string | null;
-    let cacheState: "hit" | "miss" | "off" = cache === undefined ? "off" : "miss";
-    if (cached !== null) {
-      cacheState = "hit";
-      result = {
-        draft: cached.output.draft,
-        metadata: { ...cached.output.metadata, promptTokens: 0, completionTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, latencyMs: 0 },
-      };
-      fallbackReason = cached.fallbackReason;
-    } else {
-      let routed;
-      try {
-        routed = await callWithFallback(this.deps.primary, this.deps.fallback, request, input.signal);
-      } catch (error) {
-        const detail = error instanceof ModelCallError ? error.kind : "unexpected error";
-        this.deps.observe?.({
-          role: "perception",
-          observationId: request.observationId,
-          questionId: null,
-          configuredModel: this.deps.primary.model,
-          servedBy: null,
-          promptVersion: null,
-          fallbackReason: null,
-          promptTokens: null,
-          completionTokens: null,
-          localCache: cacheState === "miss" ? "miss" : null,
-          costUsd: null,
-          latencyMs: null,
-          outcome: "failed",
-          failure: detail,
-        });
-        return { status: "abstained", reason: "model_failed", detail, fallbackReason: null };
-      }
-      result = routed.result;
-      fallbackReason = routed.fallbackReason;
+  private async callModels(
+    request: PerceptionRequest,
+    cacheState: "hit" | "miss" | "off",
+  ): Promise<{ readonly result: PerceptionOutput; readonly fallbackReason: string | null } | PerceptionOutcome> {
+    try {
+      const routed = await callWithFallback(this.deps.primary, this.deps.fallback, request, request.signal);
+      return { result: routed.result, fallbackReason: routed.fallbackReason };
+    } catch (error) {
+      const detail = error instanceof ModelCallError ? error.kind : "unexpected error";
+      this.deps.observe?.(buildPerceptionFailedEvent(request.observationId, this.deps.primary.model, cacheState, detail));
+      return { status: "abstained", reason: "model_failed", detail, fallbackReason: null };
     }
+  }
 
-    this.deps.observe?.({
-      role: "perception",
-      observationId: request.observationId,
-      questionId: null,
-      configuredModel: this.deps.primary.model,
-      servedBy: result.metadata.servedBy,
-      promptVersion: result.metadata.promptVersion,
-      fallbackReason,
-      promptTokens: result.metadata.promptTokens,
-      completionTokens: result.metadata.completionTokens,
-      cacheReadTokens: result.metadata.cacheReadTokens ?? null,
-      cacheWriteTokens: result.metadata.cacheWriteTokens ?? null,
-      localCache: cacheState === "off" ? null : cacheState,
-      costUsd: result.metadata.costUsd,
-      latencyMs: result.metadata.latencyMs,
-      outcome: "ok",
-      failure: null,
-    });
+  private buildOutcome(
+    input: PerceiveInput,
+    result: PerceptionOutput,
+    fallbackReason: string | null,
+    cacheKey: string | null,
+    cacheState: "hit" | "miss" | "off",
+  ): PerceptionOutcome {
     try {
       const observation = createObservation({
         id: input.screenshot.observationId,
@@ -132,7 +119,9 @@ export class PerceiveScreen {
           fallbackReason,
         };
       }
-      if (cache !== undefined && key !== null && cacheState === "miss") cache.store.set(key, result, fallbackReason);
+      if (this.deps.cache !== undefined && cacheKey !== null && cacheState === "miss") {
+        this.deps.cache.store.set(cacheKey, result, fallbackReason);
+      }
       return {
         status: "observed",
         observation,

@@ -1,20 +1,51 @@
 import {
   DecisionError,
   INSUFFICIENT_EVIDENCE,
-  NONE_OPTION,
   validateAnswer,
-  type ChoiceQuestion,
   type DecisionAnswer,
-  type ScoreQuestion,
 } from "../../domain/decisions/decision.ts";
 import { findElement, type ElementKind, type Observation, type ObservedElement } from "../../domain/perception/observation.ts";
 import { callWithFallback, type ModelRoute } from "../models/route.ts";
 import type { DecisionOutput, DecisionRequest, EvidenceItem } from "../ports/decision-model.ts";
 import { ModelCallError } from "../ports/model-call-error.ts";
 import type { ModelCallObserver } from "../ports/model-call-observer.ts";
+import {
+  evaluateChoiceAnswer,
+  matchUniqueRecord as matchUniqueRow,
+  type ChoiceAbstentionPolicy,
+  type GroundingAbstention,
+  type GroundingOutcome,
+} from "./grounding-policy.ts";
+import {
+  buildChoiceQuestion,
+  buildScoreQuestion,
+  candidateOptionLabel,
+  describeInContext,
+  MAX_EVIDENCE_ITEMS,
+  toEvidence,
+  type QuestionTemplate,
+} from "./grounding-prompts.ts";
+
+export {
+  duplicateOf,
+  marginOf,
+  type ChoiceAbstentionPolicy,
+  type GroundingAbstention,
+  type GroundingOutcome,
+} from "./grounding-policy.ts";
+export {
+  abstentionOptionLabel,
+  candidateOptionLabel,
+  describe,
+  describeInContext,
+  labelTextFor,
+  MAX_EVIDENCE_ITEMS,
+  normalize,
+  toEvidence,
+  type QuestionTemplate,
+} from "./grounding-prompts.ts";
 
 export const MAX_CHOICE_CANDIDATES = 40;
-export const MAX_EVIDENCE_ITEMS = 80;
 
 export const CONTROL_CANDIDATE_KINDS: readonly ElementKind[] = [
   "button",
@@ -27,60 +58,11 @@ export const CONTROL_CANDIDATE_KINDS: readonly ElementKind[] = [
 ];
 export const FIELD_CANDIDATE_KINDS: readonly ElementKind[] = ["text_field", "date_field", "dropdown", "checkbox"];
 
-export type GroundingAbstention =
-  | "no_candidates"
-  | "too_many_candidates"
-  | "insufficient_evidence"
-  | "no_match"
-  | "ambiguous"
-  | "model_failed"
-  | "invalid_answer"
-  | "below_threshold"
-  | "ambiguous_margin"
-  | "ambiguous_duplicate";
-
-export type GroundingOutcome<T> =
-  | {
-      readonly status: "grounded";
-      readonly value: T;
-      readonly evidenceIds: readonly string[];
-      readonly servedBy: string;
-      readonly fallbackReason: string | null;
-      readonly probability: number | null;
-      readonly margin: number | null;
-    }
-  | { readonly status: "abstained"; readonly reason: GroundingAbstention; readonly detail: string };
-
 export interface ScoreOutcome {
   readonly status: "scored";
   readonly level: string;
   readonly confidence: number;
   readonly servedBy: string;
-}
-
-export type QuestionTemplate = "v1" | "v2";
-
-export function labelTextFor(observation: Observation, element: ObservedElement): string | null {
-  const relation = observation.relations.find((r) => r.kind === "labels" && r.to === element.id);
-  if (relation === undefined) return null;
-  const label = findElement(observation, relation.from)?.label.trim() ?? "";
-  return label === "" ? null : label;
-}
-
-export function describeInContext(observation: Observation, element: ObservedElement): string {
-  const caption = labelTextFor(observation, element);
-  return caption === null ? describe(element) : `${describe(element)} captioned "${caption}"`;
-}
-
-export function candidateOptionLabel(observation: Observation, element: ObservedElement, template: QuestionTemplate): string {
-  if (template === "v1") return describeInContext(observation, element);
-  const caption = labelTextFor(observation, element);
-  if (element.label.trim() !== "") return element.label;
-  return caption ?? describeInContext(observation, element);
-}
-
-export function abstentionOptionLabel(template: QuestionTemplate): string {
-  return template === "v1" ? "insufficient evidence" : "none of the candidates clearly matches the intent";
 }
 
 export interface GroundingDeps {
@@ -89,9 +71,7 @@ export interface GroundingDeps {
   readonly timeoutMs: number;
   readonly observe?: ModelCallObserver;
   readonly template?: QuestionTemplate;
-  readonly abstention?:
-    | { readonly mode: "option" }
-    | { readonly mode: "threshold"; readonly threshold: number; readonly minMargin?: number };
+  readonly abstention?: ChoiceAbstentionPolicy;
 }
 
 export interface GroundingRequestBase {
@@ -111,46 +91,20 @@ export class GroundingService {
   }
 
   matchUniqueRecord(input: { readonly observation: Observation; readonly identity: string }): GroundingOutcome<ObservedElement> {
-    const needle = normalize(input.identity);
-    if (needle === "") {
-      return { status: "abstained", reason: "no_match", detail: "identity is empty" };
-    }
-    const pattern = new RegExp(`(^|\\s)${escapeRegExp(needle)}(\\s|$)`);
-    const rows = input.observation.elements.filter(
-      (element) => element.visible && element.kind === "table_row" && pattern.test(normalize(element.label)),
-    );
-    if (rows.length === 0) return { status: "abstained", reason: "no_match", detail: "no visible row matches" };
-    if (rows.length > 1) {
-      return { status: "abstained", reason: "ambiguous", detail: `${rows.length} visible rows match` };
-    }
-    const [row] = rows;
-    if (row === undefined) return { status: "abstained", reason: "no_match", detail: "no visible row matches" };
-    return { status: "grounded", value: row, evidenceIds: [row.id], servedBy: "code", fallbackReason: null, probability: null, margin: null };
+    return matchUniqueRow(input.observation, input.identity);
   }
 
-  async scoreTransition(input: GroundingRequestBase & { readonly expectation: string }): Promise<ScoreOutcome | { status: "abstained"; reason: GroundingAbstention; detail: string }> {
-    const question: ScoreQuestion = {
-      kind: "score",
-      id: "transition-support",
-      text: `Does the screen support this expected state: ${input.expectation}?`,
-      criteria:
-        "supported: all named elements or values are visible. partial: some are visible. not_supported: none are visible, or a different screen is shown. insufficient_evidence: the screen cannot be read.",
-      levels: [
-        { id: "supported", label: "supported" },
-        { id: "partial", label: "partial" },
-        { id: "not_supported", label: "not supported" },
-        { id: INSUFFICIENT_EVIDENCE, label: "insufficient evidence" },
-      ],
-    };
-    const evidence = toEvidence(input.observation);
-    const routed = await this.ask(question, evidence, input.signal, input.observation.id);
+  async scoreTransition(
+    input: GroundingRequestBase & { readonly expectation: string },
+  ): Promise<ScoreOutcome | { status: "abstained"; reason: GroundingAbstention; detail: string }> {
+    const question = buildScoreQuestion(input.expectation);
+    const routed = await this.ask(question, toEvidence(input.observation), input.signal, input.observation.id);
     if (routed.kind !== "ok") return { status: "abstained", reason: routed.reason, detail: routed.detail };
-    const answer = routed.answer;
-    if (answer.kind !== "score") return { status: "abstained", reason: "invalid_answer", detail: "unexpected answer kind" };
-    if (answer.level === INSUFFICIENT_EVIDENCE) {
+    if (routed.answer.kind !== "score") return { status: "abstained", reason: "invalid_answer", detail: "unexpected answer kind" };
+    if (routed.answer.level === INSUFFICIENT_EVIDENCE) {
       return { status: "abstained", reason: "insufficient_evidence", detail: "model reported insufficient evidence" };
     }
-    return { status: "scored", level: answer.level, confidence: answer.confidence, servedBy: routed.servedBy };
+    return { status: "scored", level: routed.answer.level, confidence: routed.answer.confidence, servedBy: routed.servedBy };
   }
 
   private async choose(input: GroundingRequestBase & {
@@ -159,7 +113,6 @@ export class GroundingService {
     readonly questionId: string;
     readonly what: "control" | "field";
   }): Promise<GroundingOutcome<ObservedElement>> {
-    const template = this.deps.template ?? "v1";
     const candidates = input.observation.elements.filter((element) => element.visible && input.kinds.includes(element.kind));
     if (candidates.length === 0) {
       return { status: "abstained", reason: "no_candidates", detail: `no visible ${input.what} candidates` };
@@ -168,64 +121,32 @@ export class GroundingService {
       return { status: "abstained", reason: "too_many_candidates", detail: `${candidates.length} candidates exceed the limit` };
     }
 
+    const template = this.deps.template ?? "v1";
     const abstention = this.deps.abstention ?? { mode: "option" as const };
-    const candidateOptions = candidates.map((element) => ({ id: element.id, label: candidateOptionLabel(input.observation, element, template) }));
-    const question: ChoiceQuestion =
-      abstention.mode === "threshold"
-        ? {
-            kind: "choice",
-            id: input.questionId,
-            text: `Which ${input.what} best matches this intent: ${input.intent}?`,
-            criteria: `Pick the single ${input.what} whose visible label and value match the intent.`,
-            options: candidateOptions,
-            abstention: "threshold",
-          }
-        : {
-            kind: "choice",
-            id: input.questionId,
-            text: `Which ${input.what} best matches this intent: ${input.intent}?`,
-            criteria: `Pick the single ${input.what} whose visible label and value match the intent. Pick ${NONE_OPTION} if none match. Pick ${INSUFFICIENT_EVIDENCE} if the labels are unreadable or the choice is unclear.`,
-            options: [
-              ...candidateOptions,
-              { id: NONE_OPTION, label: "none of the candidates" },
-              { id: INSUFFICIENT_EVIDENCE, label: abstentionOptionLabel(template) },
-            ],
-          };
+    const question = buildChoiceQuestion({
+      id: input.questionId,
+      text: `Which ${input.what} best matches this intent: ${input.intent}?`,
+      baseCriteria: `Pick the single ${input.what} whose visible label and value match the intent.`,
+      options: candidates.map((element) => ({ id: element.id, label: candidateOptionLabel(input.observation, element, template) })),
+      template,
+      abstention: abstention.mode,
+      noneLabel: "none of the candidates",
+    });
     const evidence = candidates.map((element) => ({ id: element.id, text: describeInContext(input.observation, element) }));
     const routed = await this.ask(question, evidence, input.signal, input.observation.id);
     if (routed.kind !== "ok") return { status: "abstained", reason: routed.reason, detail: routed.detail };
-    const answer = routed.answer;
-    if (answer.kind !== "choice") return { status: "abstained", reason: "invalid_answer", detail: "unexpected answer kind" };
-    const probability = answer.probabilities[answer.selected] ?? null;
-    const margin = marginOf(answer.probabilities, answer.selected);
-    if (abstention.mode === "threshold") {
-      if (probability === null || probability < abstention.threshold) {
-        return { status: "abstained", reason: "below_threshold", detail: `top probability ${probability ?? "missing"} below ${abstention.threshold}` };
-      }
-      if (abstention.minMargin !== undefined && margin !== null && margin < abstention.minMargin) {
-        return { status: "abstained", reason: "ambiguous_margin", detail: `margin ${margin.toFixed(2)} below ${abstention.minMargin}` };
-      }
-    }
-    if (answer.selected === NONE_OPTION) return { status: "abstained", reason: "no_match", detail: `no candidate matches the ${input.what}` };
-    if (answer.selected === INSUFFICIENT_EVIDENCE) {
-      return { status: "abstained", reason: "insufficient_evidence", detail: `model could not choose a ${input.what}` };
-    }
-    const element = findElement(input.observation, answer.selected);
-    if (element === undefined) {
-      return { status: "abstained", reason: "invalid_answer", detail: "selected element is not in the observation" };
-    }
-    const twin = duplicateOf(element, candidates);
-    if (twin !== null) {
-      return { status: "abstained", reason: "ambiguous_duplicate", detail: `${element.kind} "${element.label}" also appears as ${twin.id}` };
-    }
+    if (routed.answer.kind !== "choice") return { status: "abstained", reason: "invalid_answer", detail: "unexpected answer kind" };
+
+    const evaluated = evaluateChoiceAnswer(routed.answer, abstention, input.what, candidates, (id) => findElement(input.observation, id));
+    if (evaluated.status === "abstained") return evaluated;
     return {
       status: "grounded",
-      value: element,
-      evidenceIds: answer.evidenceIds,
+      value: evaluated.element,
+      evidenceIds: routed.answer.evidenceIds,
       servedBy: routed.servedBy,
       fallbackReason: routed.fallbackReason,
-      probability,
-      margin,
+      probability: evaluated.probability,
+      margin: evaluated.margin,
     };
   }
 
@@ -287,43 +208,4 @@ export class GroundingService {
       failure,
     });
   }
-}
-
-export function describe(element: ObservedElement): string {
-  const value = element.value.state === "text" ? `value "${element.value.text}"` : `value ${element.value.state}`;
-  return `${element.kind} "${element.label}" (${value}${element.disabled === true ? ", disabled" : ""})`;
-}
-
-export function toEvidence(observation: Observation): EvidenceItem[] {
-  return observation.elements
-    .filter((element) => element.visible)
-    .slice(0, MAX_EVIDENCE_ITEMS)
-    .map((element) => ({ id: element.id, text: describe(element) }));
-}
-
-export function normalize(text: string): string {
-  return text
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export function marginOf(probabilities: Readonly<Record<string, number>>, selected: string): number | null {
-  const own = probabilities[selected];
-  if (own === undefined) return null;
-  const others = Object.entries(probabilities).filter(([key]) => key !== selected).map(([, value]) => value);
-  if (others.length === 0) return null;
-  return own - Math.max(...others);
-}
-
-export function duplicateOf(element: ObservedElement, candidates: readonly ObservedElement[]): ObservedElement | null {
-  const name = normalize(element.label);
-  if (name === "") return null;
-  return candidates.find((other) => other.id !== element.id && other.kind === element.kind && normalize(other.label) === name) ?? null;
 }

@@ -1,7 +1,13 @@
-import { INSUFFICIENT_EVIDENCE, NONE_OPTION, type ChoiceQuestion } from "../../domain/decisions/decision.ts";
-import { type ElementKind, type NumberedBox, type Observation, type ObservedElement } from "../../domain/perception/observation.ts";
+import type { ChoiceQuestion } from "../../domain/decisions/decision.ts";
+import type { ElementKind, NumberedBox, Observation, ObservedElement } from "../../domain/perception/observation.ts";
 import type { EvidenceItem } from "../ports/decision-model.ts";
-import { abstentionOptionLabel, candidateOptionLabel, describeInContext, duplicateOf, type QuestionTemplate } from "./grounding-service.ts";
+import { evaluateChoiceSelection, type ChoiceAbstentionPolicy } from "./grounding-policy.ts";
+import {
+  buildChoiceQuestion,
+  candidateOptionLabel,
+  describeInContext,
+  type QuestionTemplate,
+} from "./grounding-prompts.ts";
 
 export const MAX_NUMBERED_CANDIDATES = 40;
 
@@ -43,28 +49,18 @@ export function buildNumberedCandidates(
     optionId: `n${index + 1}`,
     element,
   }));
-  const numberedOptions = entries.map((entry) => ({ id: entry.optionId, label: `box ${entry.number}: ${candidateOptionLabel(observation, entry.element, template)}` }));
-  const question: ChoiceQuestion =
-    abstention === "threshold"
-      ? {
-          kind: "choice",
-          id: "select-numbered",
-          text: `Which numbered ${what} on the screenshot best matches this intent: ${intent}?`,
-          criteria: `Pick the number of the single ${what} whose label matches the intent.`,
-          options: numberedOptions,
-          abstention: "threshold",
-        }
-      : {
-          kind: "choice",
-          id: "select-numbered",
-          text: `Which numbered ${what} on the screenshot best matches this intent: ${intent}?`,
-          criteria: `Pick the number of the single ${what} whose label matches the intent. Pick ${NONE_OPTION} if none match. Pick ${INSUFFICIENT_EVIDENCE} if the labels are unreadable or the choice is unclear.`,
-          options: [
-            ...numberedOptions,
-            { id: NONE_OPTION, label: "none of the numbered boxes" },
-            { id: INSUFFICIENT_EVIDENCE, label: abstentionOptionLabel(template) },
-          ],
-        };
+  const question = buildChoiceQuestion({
+    id: "select-numbered",
+    text: `Which numbered ${what} on the screenshot best matches this intent: ${intent}?`,
+    baseCriteria: `Pick the number of the single ${what} whose label matches the intent.`,
+    options: entries.map((entry) => ({
+      id: entry.optionId,
+      label: `box ${entry.number}: ${candidateOptionLabel(observation, entry.element, template)}`,
+    })),
+    template,
+    abstention,
+    noneLabel: "none of the numbered boxes",
+  });
   return {
     status: "ready",
     candidates: {
@@ -88,18 +84,29 @@ export function resolveNumberedChoice(
   margin: number | null = null,
   minMargin: number | null = null,
 ): ResolvedNumber {
-  if (threshold !== null && (probability === null || probability < threshold)) {
+  const policy: ChoiceAbstentionPolicy =
+    threshold !== null
+      ? { mode: "threshold", threshold, ...(minMargin !== null ? { minMargin } : {}) }
+      : { mode: "option" };
+  if (threshold === null && minMargin !== null && margin !== null && margin < minMargin) {
     return { status: "abstained", reason: "insufficient_evidence" };
   }
-  if (minMargin !== null && margin !== null && margin < minMargin) {
+  const evaluated = evaluateChoiceSelection({
+    selected,
+    probability,
+    margin,
+    abstention: policy,
+    what: "control",
+    candidates: candidates.entries.map((e) => e.element),
+    findByOptionId: (optionId) => candidates.entries.find((candidate) => candidate.optionId === optionId)?.element,
+  });
+  if (evaluated.status === "abstained") {
+    if (evaluated.reason === "no_match") return { status: "abstained", reason: "no_match" };
+    if (evaluated.reason === "invalid_answer" || evaluated.reason === "ambiguous_duplicate") {
+      return { status: "abstained", reason: "invalid_answer" };
+    }
     return { status: "abstained", reason: "insufficient_evidence" };
   }
-  if (selected === NONE_OPTION) return { status: "abstained", reason: "no_match" };
-  if (selected === INSUFFICIENT_EVIDENCE) return { status: "abstained", reason: "insufficient_evidence" };
-  const entry = candidates.entries.find((candidate) => candidate.optionId === selected);
-  if (entry === undefined) return { status: "abstained", reason: "invalid_answer" };
-  if (duplicateOf(entry.element, candidates.entries.map((e) => e.element)) !== null) {
-    return { status: "abstained", reason: "invalid_answer" };
-  }
+  const entry = candidates.entries.find((candidate) => candidate.element === evaluated.element)!;
   return { status: "grounded", element: entry.element, number: entry.number };
 }

@@ -1,51 +1,35 @@
 import { z } from "zod";
-import type { Clock } from "../ports/clock.ts";
-import type { DesktopExecutor, ActionResult } from "../desktop/desktop-executor.ts";
 import { keysymsForChord } from "../desktop/keysyms.ts";
-import type { PerceiveScreen } from "../perception/perceive-screen.ts";
-import type { GroundingService } from "../grounding/grounding-service.ts";
-import type { ObservedElement } from "../../domain/perception/observation.ts";
-import type { ConditionLevel, ConditionResult, TaskRunState } from "./run-state.ts";
-import type { ToolDefinition, ToolResult } from "./contract.ts";
-import type { TaskId } from "../../domain/tasks/task.ts";
-import { ToolSet, type ToolInvocationRecord } from "./contract.ts";
+import { ToolSet, type ToolDefinition, type ToolInvocationRecord, type ToolResult } from "./contract.ts";
+import { observeNow, verifyNow } from "./observe-and-verify.ts";
+import {
+  centerOf,
+  deadlineRefusal,
+  disabledRefusal,
+  groundingRefusal,
+  guardActingTool,
+  MAX_SCROLL_STEPS,
+  OBSERVATION_RESERVE_MS,
+  okResult,
+  remainingMs,
+  sendBatch,
+  SUPPORTED_KEYS,
+  WAIT_MAX_MS,
+  WAIT_MIN_MS,
+  withSubject,
+  type DesktopToolDeps,
+} from "./tool-guards.ts";
 
-export const MIN_ACTION_BUDGET_MS = 3_000;
-export const OBSERVATION_RESERVE_MS = 15_000;
-export const WAIT_MAX_MS = 5_000;
-export const WAIT_MIN_MS = 200;
-export const MAX_SCROLL_STEPS = 10;
-
-export const SUPPORTED_KEYS = [
-  "Return",
-  "Enter",
-  "Tab",
-  "shift+Tab",
-  "Escape",
-  "BackSpace",
-  "Delete",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-  "Up",
-  "Down",
-  "Left",
-  "Right",
-  "space",
-  "ctrl+a",
-] as const;
-
-export interface DesktopToolDeps {
-  readonly taskId: TaskId;
-  readonly executor: DesktopExecutor;
-  readonly perception: PerceiveScreen;
-  readonly grounding: GroundingService;
-  readonly state: TaskRunState;
-  readonly clock: Clock;
-  readonly deadlineAt: Date;
-  readonly signal: AbortSignal;
-}
+export { observeNow, verifyNow } from "./observe-and-verify.ts";
+export {
+  MAX_SCROLL_STEPS,
+  MIN_ACTION_BUDGET_MS,
+  OBSERVATION_RESERVE_MS,
+  SUPPORTED_KEYS,
+  WAIT_MAX_MS,
+  WAIT_MIN_MS,
+  type DesktopToolDeps,
+} from "./tool-guards.ts";
 
 export const DESKTOP_TOOLS_VERSION = "desktop-tools.v2";
 
@@ -77,61 +61,6 @@ export function createDesktopTools(deps: DesktopToolDeps): ToolDefinition[] {
   ];
 }
 
-function remainingMs(deps: DesktopToolDeps): number {
-  return deps.deadlineAt.getTime() - deps.clock.now().getTime();
-}
-
-function isFresh(deps: DesktopToolDeps): boolean {
-  const observation = deps.state.observation;
-  const latest = deps.executor.latestScreenshot;
-  return observation !== null && latest !== null && latest.observationId === observation.id;
-}
-
-function freshnessRefusal(): ToolResult {
-  return { status: "refused", message: "the observation is stale: call observe_screen before acting" };
-}
-
-function deadlineRefusal(): ToolResult {
-  return { status: "refused", message: "the task deadline is too close; no action was taken" };
-}
-
-function ok(message: string, data?: Record<string, unknown>): ToolResult {
-  return data === undefined ? { status: "ok", message } : { status: "ok", message, data };
-}
-
-export async function observeNow(deps: DesktopToolDeps): Promise<ToolResult> {
-  if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
-  const screenshot = await deps.executor.observe();
-  const outcome = await deps.perception.perceive({ taskId: deps.taskId, screenshot, signal: deps.signal });
-  if (outcome.status === "abstained") {
-    deps.state.observation = null;
-    return { status: "failed", message: `the screen could not be read (${outcome.reason}); observe_screen again or wait` };
-  }
-  deps.state.setObservation(outcome.observation);
-  const visible = outcome.observation.elements.filter((element) => element.visible).length;
-  return ok(`observed the screen: ${visible} visible elements`, { observation_id: outcome.observation.id, visible_elements: visible });
-}
-
-function fromBatch(results: readonly ActionResult[], success: string): ToolResult {
-  const failure = results.find((result) => result.status !== "executed");
-  if (failure === undefined) return ok(success);
-  if (failure.status === "interrupted") return { status: "refused", message: `the action was interrupted: ${failure.reason ?? "stopped"}` };
-  if (failure.status === "rejected") return { status: "refused", message: `the action was rejected: ${failure.reason ?? "rejected"}` };
-  return { status: "failed", message: `the action failed: ${failure.reason ?? failure.status}` };
-}
-
-function centerOf(element: ObservedElement): { x: number; y: number } {
-  return { x: Math.floor(element.box.x + element.box.w / 2), y: Math.floor(element.box.y + element.box.h / 2) };
-}
-
-function disabledRefusal(label: string): ToolResult {
-  return { status: "refused", message: `"${label}" is disabled; nothing was clicked` };
-}
-
-function groundingRefusal(what: string, reason: string, detail: string): ToolResult {
-  return { status: "refused", message: `no safe ${what} match (${reason}: ${detail}); nothing was clicked` };
-}
-
 function observeScreenTool(deps: DesktopToolDeps): ToolDefinition<z.ZodObject<{}>> {
   return {
     name: "observe_screen",
@@ -153,13 +82,14 @@ function clickControlTool(deps: DesktopToolDeps) {
     input: z.object({ control: z.string().trim().min(1).max(200) }),
     acts: true,
     run: async (input: { control: string }): Promise<ToolResult> => {
-      if (!isFresh(deps) || deps.state.observation === null) return freshnessRefusal();
-      if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
-      const grounded = await deps.grounding.selectControl({ observation: deps.state.observation, intent: input.control, signal: deps.signal });
+      const refusal = guardActingTool(deps);
+      if (refusal !== null) return refusal;
+      const observation = deps.state.observation!;
+      const grounded = await deps.grounding.selectControl({ observation, intent: input.control, signal: deps.signal });
       if (grounded.status === "abstained") return groundingRefusal("control", grounded.reason, grounded.detail);
       if (grounded.value.disabled === true) return disabledRefusal(grounded.value.label);
       const target = centerOf(grounded.value);
-      return withSubject(sendBatch(deps, [{ kind: "click", ...target, observationId: deps.state.observation.id }], `clicked "${grounded.value.label}"`), `clicked "${grounded.value.label}"`);
+      return withSubject(sendBatch(deps, [{ kind: "click", ...target, observationId: observation.id }], `clicked "${grounded.value.label}"`), `clicked "${grounded.value.label}"`);
     },
   } satisfies ToolDefinition<z.ZodType<{ control: string }>>;
 }
@@ -173,12 +103,13 @@ function selectRecordTool(deps: DesktopToolDeps) {
     input: z.object({ identity: z.string().trim().min(1).max(200) }),
     acts: true,
     run: async (input: { identity: string }): Promise<ToolResult> => {
-      if (!isFresh(deps) || deps.state.observation === null) return freshnessRefusal();
-      if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
-      const match = deps.grounding.matchUniqueRecord({ observation: deps.state.observation, identity: input.identity });
+      const refusal = guardActingTool(deps);
+      if (refusal !== null) return refusal;
+      const observation = deps.state.observation!;
+      const match = deps.grounding.matchUniqueRecord({ observation, identity: input.identity });
       if (match.status === "abstained") return groundingRefusal("record", match.reason, match.detail);
       const target = centerOf(match.value);
-      return sendBatch(deps, [{ kind: "click", ...target, observationId: deps.state.observation.id }], `selected the row for "${input.identity}"`);
+      return sendBatch(deps, [{ kind: "click", ...target, observationId: observation.id }], `selected the row for "${input.identity}"`);
     },
   } satisfies ToolDefinition<z.ZodType<{ identity: string }>>;
 }
@@ -195,19 +126,19 @@ function replaceFieldTool(deps: DesktopToolDeps) {
     }),
     acts: true,
     run: async (input: { field: string; text: string }): Promise<ToolResult> => {
-      if (!isFresh(deps) || deps.state.observation === null) return freshnessRefusal();
-      if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
-      const grounded = await deps.grounding.selectField({ observation: deps.state.observation, intent: input.field, signal: deps.signal });
+      const refusal = guardActingTool(deps);
+      if (refusal !== null) return refusal;
+      const observation = deps.state.observation!;
+      const grounded = await deps.grounding.selectField({ observation, intent: input.field, signal: deps.signal });
       if (grounded.status === "abstained") return groundingRefusal("field", grounded.reason, grounded.detail);
       if (grounded.value.disabled === true) return disabledRefusal(grounded.value.label);
       const target = centerOf(grounded.value);
-      const observationId = deps.state.observation.id;
       return withSubject(
         sendBatch(
           deps,
           [
-            { kind: "click", ...target, observationId },
-            { kind: "select_all_and_type", text: input.text, observationId },
+            { kind: "click", ...target, observationId: observation.id },
+            { kind: "select_all_and_type", text: input.text, observationId: observation.id },
           ],
           `replaced the text of "${grounded.value.label}"`,
         ),
@@ -228,10 +159,10 @@ function scrollScreenTool(deps: DesktopToolDeps) {
     }),
     acts: true,
     run: async (input: { direction: "up" | "down"; steps: number }): Promise<ToolResult> => {
-      if (!isFresh(deps) || deps.state.observation === null) return freshnessRefusal();
-      if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
+      const refusal = guardActingTool(deps);
+      if (refusal !== null) return refusal;
       const delta = input.direction === "down" ? input.steps : -input.steps;
-      return sendBatch(deps, [{ kind: "scroll", delta, observationId: deps.state.observation.id }], `scrolled ${input.direction} ${input.steps}`);
+      return sendBatch(deps, [{ kind: "scroll", delta, observationId: deps.state.observation!.id }], `scrolled ${input.direction} ${input.steps}`);
     },
   } satisfies ToolDefinition<z.ZodType<{ direction: "up" | "down"; steps: number }>>;
 }
@@ -245,9 +176,9 @@ function pressKeyTool(deps: DesktopToolDeps) {
     acts: true,
     run: async (input: { key: (typeof SUPPORTED_KEYS)[number] }): Promise<ToolResult> => {
       if (keysymsForChord(input.key) === null) return { status: "refused", message: `key "${input.key}" is not supported` };
-      if (!isFresh(deps) || deps.state.observation === null) return freshnessRefusal();
-      if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
-      return sendBatch(deps, [{ kind: "key", key: input.key, observationId: deps.state.observation.id }], `pressed ${input.key}`);
+      const refusal = guardActingTool(deps);
+      if (refusal !== null) return refusal;
+      return sendBatch(deps, [{ kind: "key", key: input.key, observationId: deps.state.observation!.id }], `pressed ${input.key}`);
     },
   } satisfies ToolDefinition<z.ZodType<{ key: (typeof SUPPORTED_KEYS)[number] }>>;
 }
@@ -285,36 +216,9 @@ function setPlanTool(deps: DesktopToolDeps) {
     acts: false,
     run: async (input: { goal: string; steps: string[]; completion_conditions: string[] }): Promise<ToolResult> => {
       deps.state.setPlan({ goal: input.goal, steps: input.steps, completionConditions: input.completion_conditions });
-      return ok(`plan recorded with ${input.completion_conditions.length} completion condition(s)`);
+      return okResult(`plan recorded with ${input.completion_conditions.length} completion condition(s)`);
     },
   } satisfies ToolDefinition<z.ZodType<{ goal: string; steps: string[]; completion_conditions: string[] }>>;
-}
-
-export async function verifyNow(deps: DesktopToolDeps): Promise<ToolResult> {
-  const plan = deps.state.plan;
-  if (plan === null) return { status: "refused", message: "no plan is recorded: call set_plan first" };
-  if (remainingMs(deps) < MIN_ACTION_BUDGET_MS) return deadlineRefusal();
-  const shot = await deps.executor.observe();
-  const outcome = await deps.perception.perceive({ taskId: deps.taskId, screenshot: shot, signal: deps.signal });
-  if (outcome.status === "abstained") {
-    deps.state.observation = null;
-    return { status: "failed", message: `verification could not read the screen (${outcome.reason})` };
-  }
-  deps.state.setObservation(outcome.observation);
-  const results: ConditionResult[] = [];
-  for (const condition of plan.completionConditions) {
-    const scored = await deps.grounding.scoreTransition({ observation: outcome.observation, expectation: condition, signal: deps.signal });
-    const level: ConditionLevel = scored.status === "scored" ? (scored.level as ConditionLevel) : "insufficient_evidence";
-    results.push({ condition, level });
-  }
-  deps.state.verification = {
-    observationId: outcome.observation.id,
-    inputVersion: deps.state.inputVersion,
-    planVersion: deps.state.planVersion,
-    results,
-  };
-  const lines = results.map((r) => `- ${r.condition}: ${r.level}`).join("\n");
-  return ok(`verification evidence from observation ${outcome.observation.id}:\n${lines}`, { results });
 }
 
 function verifyResultTool(deps: DesktopToolDeps) {
@@ -339,19 +243,7 @@ function reportBlockerTool(deps: DesktopToolDeps) {
     acts: false,
     run: async (input: { reason: string }): Promise<ToolResult> => {
       deps.state.blocker = input.reason;
-      return ok("blocker recorded; the task will end as failed");
+      return okResult("blocker recorded; the task will end as failed");
     },
   } satisfies ToolDefinition<z.ZodType<{ reason: string }>>;
 }
-
-async function withSubject(result: Promise<ToolResult>, subject: string): Promise<ToolResult> {
-  const settled = await result;
-  return settled.status === "ok" ? { ...settled, subject } : settled;
-}
-
-async function sendBatch(deps: DesktopToolDeps, batch: Parameters<DesktopExecutor["run"]>[0], success: string): Promise<ToolResult> {
-  deps.state.recordInput();
-  const results = await deps.executor.run(batch);
-  return fromBatch(results, success);
-}
-

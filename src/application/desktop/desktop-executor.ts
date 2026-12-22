@@ -1,19 +1,19 @@
 import { abortError, DesktopError } from "../../domain/desktop/errors.ts";
-import { createScreenshot, type Screenshot } from "../../domain/desktop/screenshot.ts";
+import type { Screenshot } from "../../domain/desktop/screenshot.ts";
 import type { Action } from "../../domain/execution/types.ts";
 import type { Clock } from "../ports/clock.ts";
-import type { ArtifactStore } from "../ports/artifact-store.ts";
 import type { DesktopSession } from "../ports/desktop-session.ts";
 import type { IdGenerator } from "../ports/id-generator.ts";
+import { HeldInputTracker } from "./held-inputs.ts";
 import { keysymsForChord, keysymsForText } from "./keysyms.ts";
-import type { TaskId } from "../../domain/tasks/task.ts";
-import type { TraceRecorder } from "../trace/trace-recorder.ts";
+import { ARTIFACT_TIMEOUT_MS, recordCapturedObservation, type ExecutorTrace } from "./observation-recorder.ts";
+
+export { RELEASE_BUDGET_MS } from "./held-inputs.ts";
+export { ARTIFACT_TIMEOUT_MS, type ExecutorTrace } from "./observation-recorder.ts";
 
 export const CLICK_HOLD_MS = 120;
 export const REPAINT_WINDOW_MS = 1_000;
 export const KEY_GAP_MS = 20;
-export const ARTIFACT_TIMEOUT_MS = 5_000;
-export const RELEASE_BUDGET_MS = 1_000;
 const MAX_WAIT_MS = 10_000;
 const MAX_SCROLL_STEPS = 20;
 
@@ -46,21 +46,14 @@ export interface ExecutorOptions {
   readonly deadlineAt?: Date;
   readonly now?: () => number;
   readonly timing?: ExecutorTiming;
-  readonly trace?: {
-    readonly taskId: TaskId;
-    readonly recorder: TraceRecorder;
-    readonly artifacts?: ArtifactStore;
-    readonly parentSpanId?: string | null;
-  };
+  readonly trace?: ExecutorTrace;
 }
-
-type Held = { readonly kind: "key"; readonly keysym: number } | { readonly kind: "button"; readonly x: number; readonly y: number };
 
 export class DesktopExecutor {
   private latest: Screenshot | null = null;
   private pointer: { x: number; y: number };
   private inputSinceCapture = false;
-  private readonly held: Held[] = [];
+  private readonly held = new HeldInputTracker();
   private queue: Promise<unknown> = Promise.resolve();
   private readonly timing: ExecutorTiming;
 
@@ -103,7 +96,12 @@ export class DesktopExecutor {
       results.push(result);
       if (result.status !== "executed") stopped = true;
     }
-    await this.releaseHeld();
+    await this.held.releaseAll({
+      session: this.options.session,
+      signal: this.options.signal,
+      deadlineAt: this.options.deadlineAt,
+      now: this.options.now,
+    });
     return results;
   }
 
@@ -144,15 +142,20 @@ export class DesktopExecutor {
           return await this.screenshot();
       }
     } catch (error) {
-      return this.resultForError(action.kind, error);
+      return resultForError(action.kind, error);
     }
   }
 
   private async click(x: number, y: number): Promise<ActionResult> {
     if (!this.inScreen(x, y)) return { kind: "click", status: "rejected", reason: "click is outside the screen" };
-    await this.pressButton(x, y);
+    this.pointer = { x, y };
+    await this.send(() => this.options.session.pointer({ signal: this.options.signal, buttons: BUTTON_LEFT, x, y }));
+    this.held.recordButtonDown(x, y);
+    this.inputSinceCapture = true;
     await this.sleep(this.timing.clickHoldMs);
-    await this.releaseButton();
+    const at = this.pointer;
+    await this.send(() => this.options.session.pointer({ signal: this.options.signal, buttons: 0, ...at }));
+    this.held.removeButton();
     return { kind: "click", status: "executed" };
   }
 
@@ -206,32 +209,8 @@ export class DesktopExecutor {
     const shot = await this.options.session.capture({ observationId, signal: this.options.signal });
     this.latest = shot;
     this.inputSinceCapture = false;
-    await this.traceObservation(shot);
+    await recordCapturedObservation(this.options.trace, shot, this.timing.artifactTimeoutMs ?? ARTIFACT_TIMEOUT_MS);
     return shot;
-  }
-
-  private async traceObservation(shot: Screenshot): Promise<void> {
-    const trace = this.options.trace;
-    if (!trace) return;
-    let artifact: { ref: string; sha256: string; bytes: number } | null = null;
-    if (trace.artifacts) {
-      try {
-        artifact = await withTimeout(
-          trace.artifacts.storeScreenshot({ taskId: trace.taskId, screenshot: shot }),
-          this.timing.artifactTimeoutMs ?? ARTIFACT_TIMEOUT_MS,
-        );
-      } catch {
-        this.emit("error", { reason: "screenshot artifact not stored", observation_id: shot.observationId });
-      }
-    }
-    this.emit("observation", {
-      observation_id: shot.observationId,
-      frame_revision: shot.frameRevision,
-      width: shot.width,
-      height: shot.height,
-      artifact_ref: artifact?.ref ?? null,
-      artifact_sha256: artifact?.sha256 ?? null,
-    });
   }
 
   private emit(kind: "action" | "observation" | "error", payload: Record<string, unknown>): void {
@@ -240,28 +219,15 @@ export class DesktopExecutor {
     trace.recorder.record({ taskId: trace.taskId, kind, payload, parentSpanId: trace.parentSpanId ?? null });
   }
 
-  private async pressButton(x: number, y: number): Promise<void> {
-    this.pointer = { x, y };
-    await this.send(() => this.options.session.pointer({ signal: this.options.signal, buttons: BUTTON_LEFT, x, y }));
-    this.held.push({ kind: "button", x, y });
-    this.inputSinceCapture = true;
-  }
-
-  private async releaseButton(): Promise<void> {
-    const at = this.pointer;
-    await this.send(() => this.options.session.pointer({ signal: this.options.signal, buttons: 0, ...at }));
-    this.removeHeld((held) => held.kind === "button");
-  }
-
   private async pressChordKeys(keysyms: readonly number[]): Promise<void> {
     for (const keysym of keysyms) {
       await this.send(() => this.options.session.key({ signal: this.options.signal, down: true, keysym }));
-      this.held.push({ kind: "key", keysym });
+      this.held.recordKeyDown(keysym);
     }
     this.inputSinceCapture = true;
     for (const keysym of [...keysyms].reverse()) {
       await this.send(() => this.options.session.key({ signal: this.options.signal, down: false, keysym }));
-      this.removeHeld((held) => held.kind === "key" && held.keysym === keysym);
+      this.held.removeKey(keysym);
       await this.sleep(this.timing.keyGapMs);
     }
   }
@@ -294,63 +260,16 @@ export class DesktopExecutor {
     });
   }
 
-  private async releaseHeld(): Promise<void> {
-    if (this.held.length === 0) return;
-    const reason = this.options.signal.reason;
-    const pastDeadline = reason instanceof DesktopError && reason.kind === "timeout";
-    if (pastDeadline) {
-      this.held.length = 0;
-      return;
-    }
-    const budget = this.releaseBudgetMs();
-    if (budget <= 0) {
-      this.held.length = 0;
-      return;
-    }
-    const signal = AbortSignal.timeout(budget);
-    for (const held of [...this.held].reverse()) {
-      try {
-        if (held.kind === "key") {
-          await this.options.session.key({ signal, down: false, keysym: held.keysym });
-        } else {
-          await this.options.session.pointer({ signal, buttons: 0, x: held.x, y: held.y });
-        }
-      } catch {
-        break;
-      }
-    }
-    this.held.length = 0;
-  }
-
-  private releaseBudgetMs(): number {
-    const now = this.options.now?.() ?? Date.now();
-    const untilDeadline = this.options.deadlineAt ? this.options.deadlineAt.getTime() - now : Infinity;
-    return Math.min(RELEASE_BUDGET_MS, untilDeadline);
-  }
-
-  private removeHeld(match: (held: Held) => boolean): void {
-    const index = this.held.findIndex(match);
-    if (index >= 0) this.held.splice(index, 1);
-  }
-
   private inScreen(x: number, y: number): boolean {
     const { width, height } = this.options.screen;
     return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < width && y < height;
   }
-
-  private resultForError(kind: Action["kind"], error: unknown): ActionResult {
-    if (error instanceof DesktopError && (error.kind === "timeout" || error.kind === "cancelled")) {
-      return { kind, status: "interrupted", reason: error.message };
-    }
-    const reason = error instanceof DesktopError ? error.message : "unexpected executor error";
-    return { kind, status: "failed", reason };
-  }
 }
 
-function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new DesktopError("timeout", "artifact store timed out")), ms);
-  });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+function resultForError(kind: Action["kind"], error: unknown): ActionResult {
+  if (error instanceof DesktopError && (error.kind === "timeout" || error.kind === "cancelled")) {
+    return { kind, status: "interrupted", reason: error.message };
+  }
+  const reason = error instanceof DesktopError ? error.message : "unexpected executor error";
+  return { kind, status: "failed", reason };
 }

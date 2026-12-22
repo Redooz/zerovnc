@@ -206,9 +206,33 @@ describe("runEvaluation", () => {
     expect(report.runs[0]?.verdict).toBe("fail");
   });
 
-  test("redact replaces every occurrence of each secret", () => {
+  test("a failed reset redacts secrets from the execution check detail", async () => {
+    const time = fakeTime();
+    const desktop: DesktopControl = {
+      reset: async () => {
+        throw new Error(`POST /__reset failed for token=${PASSWORD}`);
+      },
+      check: async () => OK_EVIDENCE,
+    };
+    const report = await runEvaluation({
+      fixtures: [loaded("E1", "done")],
+      agent: new ScriptedAgent(() => ({ status: "done", summary: "" })),
+      desktop,
+      access: ACCESS,
+      secrets: [PASSWORD],
+      sleep: time.sleep,
+      now: time.now,
+    });
+    expect(JSON.stringify(report)).not.toContain(PASSWORD);
+    expect(report.runs[0]?.checks).toEqual([
+      { name: "execution", outcome: "not_evaluated", detail: "desktop reset failed: POST /__reset failed for token=[REDACTED]" },
+    ]);
+  });
+
+  test("redact replaces every occurrence of each secret, longest first", () => {
     expect(redact("a-b-a", ["a"])).toBe("[REDACTED]-b-[REDACTED]");
     expect(redact("nada", [""])).toBe("nada");
+    expect(redact("token=abcdef and abc", ["abc", "abcdef"])).toBe("token=[REDACTED] and [REDACTED]");
   });
 });
 

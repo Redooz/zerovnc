@@ -1,12 +1,8 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { loadPracticeFixtures, toAgentSubmission, type LoadedFixture } from "./fixtures.ts";
+import { toAgentSubmission, type LoadedFixture } from "./fixtures.ts";
 import { gradeRun, type AgentOutcome, type GradedRun } from "./graders/index.ts";
 import type { AppStateEvidence } from "./graders/app-state.ts";
 import type { CheckResult, Verdict } from "./graders/result.ts";
 import type { AgentClient, DesktopControl } from "./ports.ts";
-import { HttpAgentClient } from "./adapters/http-agent-client.ts";
-import { HttpDesktopControl } from "./adapters/http-desktop-control.ts";
 
 export const CHALLENGE_TASK_LIMIT_MS = 5 * 60_000;
 export const CHALLENGE_POLL_MS = 5_000;
@@ -48,21 +44,6 @@ export interface EvalReport {
   readonly runs: readonly RunReport[];
 }
 
-export async function runEvaluation(options: EvalOptions): Promise<EvalReport> {
-  const pollIntervalMs = options.pollIntervalMs ?? CHALLENGE_POLL_MS;
-  const deadlineMs = options.deadlineMs ?? CHALLENGE_TASK_LIMIT_MS;
-  const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
-  const now = options.now ?? (() => Date.now());
-
-  const runs: RunReport[] = [];
-  for (const loaded of options.fixtures) {
-    runs.push(await runOne(loaded, options, { pollIntervalMs, deadlineMs, sleep, now }));
-  }
-  const counts: Record<Verdict, number> = { pass: 0, fail: 0, not_evaluated: 0 };
-  for (const run of runs) counts[run.verdict] += 1;
-  return { generatedAt: new Date().toISOString(), counts, runs };
-}
-
 interface Timing {
   readonly pollIntervalMs: number;
   readonly deadlineMs: number;
@@ -70,77 +51,11 @@ interface Timing {
   readonly now: () => number;
 }
 
-async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timing): Promise<RunReport> {
-  const { fixture } = loaded;
-  const base = { id: fixture.id, level: fixture.level, file: loaded.file, expectedStatus: fixture.expected_status };
-
-  if (options.desktop !== null) {
-    try {
-      await options.desktop.reset();
-    } catch (error) {
-      return notRun(base, `desktop reset failed: ${describe(error)}`, timing.now(), timing);
-    }
-  }
-  const started = timing.now();
-
-  let taskId: string;
-  try {
-    taskId = await options.agent.submit(toAgentSubmission(fixture, options.access));
-  } catch (error) {
-    return finish(base, { taskId: null, outcome: { status: "not_accepted", summary: describe(error) },
-      started, timing, timedOut: false, options, loaded,
-      evidence: { kind: "unavailable", reason: "task was not accepted" } });
-  }
-
-  let outcome: AgentOutcome | null = null;
-  let timedOut = false;
-  for (;;) {
-    const remainingBeforePoll = timing.deadlineMs - (timing.now() - started);
-    if (remainingBeforePoll <= 0) {
-      timedOut = true;
-      break;
-    }
-    let current: AgentOutcome | null = null;
-    try {
-      current = await options.agent.poll(taskId, { timeoutMs: remainingBeforePoll });
-    } catch {
-    }
-    if (timing.now() - started >= timing.deadlineMs) {
-      timedOut = true;
-      break;
-    }
-    if (current !== null && current.status !== "in_progress") {
-      outcome = current;
-      break;
-    }
-    const remaining = timing.deadlineMs - (timing.now() - started);
-    await timing.sleep(Math.min(timing.pollIntervalMs, Math.max(0, remaining)));
-  }
-
-  const evidence: AppStateEvidence =
-    options.desktop === null
-      ? { kind: "unavailable", reason: "no desktop checker configured" }
-      : await options.desktop.check(loaded.raw);
-
-  return finish(base, { taskId, outcome, started, timing, timedOut, options, loaded, evidence });
-}
-
-function notRun(
-  base: { id: string; level: string; file: string; expectedStatus: string },
-  reason: string,
-  started: number,
-  timing: Timing,
-): RunReport {
-  return {
-    ...base,
-    taskId: null,
-    actualStatus: "not_run",
-    elapsedMs: timing.now() - started,
-    timedOut: false,
-    verdict: "not_evaluated",
-    checks: [{ name: "execution", outcome: "not_evaluated", detail: reason }],
-    summary: "",
-  };
+interface RunBase {
+  readonly id: string;
+  readonly level: string;
+  readonly file: string;
+  readonly expectedStatus: string;
 }
 
 interface FinishInput {
@@ -154,7 +69,100 @@ interface FinishInput {
   readonly evidence: AppStateEvidence;
 }
 
-function finish(base: { id: string; level: string; file: string; expectedStatus: string }, input: FinishInput): RunReport {
+export async function runEvaluation(options: EvalOptions): Promise<EvalReport> {
+  const timing: Timing = {
+    pollIntervalMs: options.pollIntervalMs ?? CHALLENGE_POLL_MS,
+    deadlineMs: options.deadlineMs ?? CHALLENGE_TASK_LIMIT_MS,
+    sleep: options.sleep ?? ((ms: number) => Bun.sleep(ms)),
+    now: options.now ?? (() => Date.now()),
+  };
+  const runs: RunReport[] = [];
+  for (const loaded of options.fixtures) {
+    runs.push(await runOne(loaded, options, timing));
+  }
+  const counts: Record<Verdict, number> = { pass: 0, fail: 0, not_evaluated: 0 };
+  for (const run of runs) counts[run.verdict] += 1;
+  return { generatedAt: new Date().toISOString(), counts, runs };
+}
+
+async function runOne(loaded: LoadedFixture, options: EvalOptions, timing: Timing): Promise<RunReport> {
+  const { fixture } = loaded;
+  const base: RunBase = { id: fixture.id, level: fixture.level, file: loaded.file, expectedStatus: fixture.expected_status };
+
+  if (options.desktop !== null) {
+    try {
+      await options.desktop.reset();
+    } catch (error) {
+      return notRunReport(base, `desktop reset failed: ${describe(error)}`, timing.now(), timing, options.secrets);
+    }
+  }
+  const started = timing.now();
+
+  let taskId: string;
+  try {
+    taskId = await options.agent.submit(toAgentSubmission(fixture, options.access));
+  } catch (error) {
+    return buildRunReport(base, {
+      taskId: null,
+      outcome: { status: "not_accepted", summary: describe(error) },
+      started,
+      timing,
+      timedOut: false,
+      options,
+      loaded,
+      evidence: { kind: "unavailable", reason: "task was not accepted" },
+    });
+  }
+
+  const polled = await pollUntilTerminal(options.agent, taskId, started, timing);
+  const evidence: AppStateEvidence =
+    options.desktop === null
+      ? { kind: "unavailable", reason: "no desktop checker configured" }
+      : await options.desktop.check(loaded.raw);
+  return buildRunReport(base, { taskId, outcome: polled.outcome, started, timing, timedOut: polled.timedOut, options, loaded, evidence });
+}
+
+async function pollUntilTerminal(
+  agent: AgentClient,
+  taskId: string,
+  started: number,
+  timing: Timing,
+): Promise<{ readonly outcome: AgentOutcome | null; readonly timedOut: boolean }> {
+  for (;;) {
+    const remainingBeforePoll = timing.deadlineMs - (timing.now() - started);
+    if (remainingBeforePoll <= 0) return { outcome: null, timedOut: true };
+    let current: AgentOutcome | null = null;
+    try {
+      current = await agent.poll(taskId, { timeoutMs: remainingBeforePoll });
+    } catch {
+    }
+    if (timing.now() - started >= timing.deadlineMs) return { outcome: null, timedOut: true };
+    if (current !== null && current.status !== "in_progress") return { outcome: current, timedOut: false };
+    const remaining = timing.deadlineMs - (timing.now() - started);
+    await timing.sleep(Math.min(timing.pollIntervalMs, Math.max(0, remaining)));
+  }
+}
+
+function notRunReport(
+  base: RunBase,
+  reason: string,
+  started: number,
+  timing: Timing,
+  secrets: readonly string[],
+): RunReport {
+  return {
+    ...base,
+    taskId: null,
+    actualStatus: "not_run",
+    elapsedMs: timing.now() - started,
+    timedOut: false,
+    verdict: "not_evaluated",
+    checks: [{ name: "execution", outcome: "not_evaluated", detail: redact(reason, secrets) }],
+    summary: "",
+  };
+}
+
+function buildRunReport(base: RunBase, input: FinishInput): RunReport {
   const outcome: AgentOutcome = input.outcome ?? { status: "timed_out", summary: "" };
   const graded: GradedRun = gradeRun(input.loaded.fixture, outcome, input.evidence, input.options.secrets);
   return {
@@ -173,59 +181,14 @@ function finish(base: { id: string; level: string; file: string; expectedStatus:
 }
 
 export function redact(text: string, secrets: readonly string[]): string {
+  const ordered = secrets.filter((secret) => secret.length > 0).sort((a, b) => b.length - a.length);
   let result = text;
-  for (const secret of secrets) {
-    if (secret.length > 0) result = result.split(secret).join("[REDACTED]");
+  for (const secret of ordered) {
+    result = result.split(secret).join("[REDACTED]");
   }
   return result;
 }
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : "unknown error";
-}
-
-function requireEnv(env: Record<string, string | undefined>, name: string): string {
-  const value = env[name];
-  if (value === undefined || value.trim() === "") {
-    throw new Error(`Missing required environment variable ${name}`);
-  }
-  return value;
-}
-
-async function main(): Promise<void> {
-  const env = process.env;
-  const fixturesDir = resolve(env.EVAL_FIXTURES_DIR ?? "../frontier-reto-1/pruebas");
-  const reportDir = resolve(env.EVAL_REPORT_DIR ?? "./reports");
-  const agentUrl = requireEnv(env, "EVAL_AGENT_URL");
-  const agentToken = requireEnv(env, "EVAL_AGENT_TOKEN");
-  const access: DesktopAccess = {
-    url: requireEnv(env, "EVAL_DESKTOP_URL"),
-    password: requireEnv(env, "EVAL_DESKTOP_PASSWORD"),
-  };
-  const checkUrl = env.EVAL_DESKTOP_CHECK_URL?.trim();
-  const checkToken = env.EVAL_DESKTOP_CHECK_TOKEN?.trim();
-  const desktop: DesktopControl | null =
-    checkUrl && checkToken ? new HttpDesktopControl(checkUrl, checkToken) : null;
-
-  const secrets = [access.password, agentToken, checkToken ?? ""].filter((s) => s.length > 0);
-  const report = await runEvaluation({
-    fixtures: await loadPracticeFixtures(fixturesDir),
-    agent: new HttpAgentClient(agentUrl, agentToken),
-    desktop,
-    access,
-    secrets,
-  });
-
-  await mkdir(reportDir, { recursive: true });
-  const file = join(reportDir, `eval-${report.generatedAt.replace(/[:.]/g, "-")}.json`);
-  await writeFile(file, JSON.stringify(report, null, 2));
-  for (const run of report.runs) {
-    console.log(`${run.id} ${run.verdict.toUpperCase()} expected=${run.expectedStatus} actual=${run.actualStatus}`);
-  }
-  console.log(`report: ${file}`);
-  process.exit(report.counts.pass === report.runs.length ? 0 : 1);
-}
-
-if (import.meta.main) {
-  await main();
 }
