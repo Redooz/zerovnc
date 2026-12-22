@@ -108,4 +108,72 @@ describe("OpenRouterDecisionModel", () => {
       'Question: Which control saves?\nCriteria: label matches Guardar\nEvidence (refer to items by id):\n- e1: button "Cancelar"\n- e2: button "Guardar"',
     );
   });
+
+  test("attaches an image as a base64 PNG data URL and maps boolean questions", async () => {
+    let body: any = null;
+    const base = serve((_req, parsed) => {
+      body = parsed;
+      return Response.json({
+        model: "jev-latest",
+        answers: {
+          "is-saved": {
+            type: "choice",
+            choice: "yes",
+            probabilities: { yes: 0.9, no: 0.08, insufficient_evidence: 0.02 },
+            confidence: 0.9,
+          },
+        },
+        usage: { input_tokens: 40, output_tokens: 0, cost: 0.00001 },
+      });
+    });
+    const model = new OpenRouterDecisionModel(
+      new OpenRouterClient(KEY, base),
+      "jev-latest",
+      parsePromptFile("<!-- prompt-version: decision.v9 -->\nRules."),
+    );
+    const png = Uint8Array.of(137, 80, 78, 71);
+    const out = await model.call({
+      question: { kind: "boolean", id: "is-saved", text: "Was it saved?", criteria: "toast visible" },
+      evidence: EVIDENCE,
+      image: png,
+      signal: new AbortController().signal,
+      timeoutMs: 2000,
+    });
+    expect(Array.isArray(body.state)).toBe(true);
+    expect(body.state[1]).toEqual({
+      type: "image_url",
+      image_url: { url: `data:image/png;base64,${Buffer.from(png).toString("base64")}` },
+    });
+    expect(body.questions["is-saved"].criteria).toMatchObject({
+      yes: expect.any(String),
+      no: expect.any(String),
+      insufficient_evidence: expect.any(String),
+    });
+    expect(out.answer).toMatchObject({ kind: "boolean", answer: "yes", probabilityYes: 0.9 });
+  });
+
+  test("rejects malformed decision answers cleanly", async () => {
+    const { mapDecisionAnswer } = await import("../../src/adapters/outbound/openrouter/decision-mapper.ts");
+    const boolQ = { kind: "boolean" as const, id: "q", text: "Ok?", criteria: "c" };
+    expect(() => mapDecisionAnswer({ q: "nope" }, boolQ, EVIDENCE)).toThrow(ModelCallError);
+    expect(() => mapDecisionAnswer({ q: { choice: "yes", probabilities: { yes: 1, no: 0 }, confidence: 1 } }, boolQ, EVIDENCE)).toThrow("no number");
+    expect(() => mapDecisionAnswer({ q: { choice: "yes", probabilities: { yes: Number.NaN, no: 0, insufficient_evidence: 0 }, confidence: 1 } }, boolQ, EVIDENCE)).toThrow("no number");
+    expect(() => mapDecisionAnswer({ q: { choice: "maybe", probabilities: { yes: 1, no: 0, insufficient_evidence: 0 }, confidence: 1 } }, boolQ, EVIDENCE)).toThrow("boolean answer");
+    expect(() => mapDecisionAnswer({ q: { choice: "yes", probabilities: { yes: 1, no: 0, insufficient_evidence: 0 }, confidence: Number.NaN } }, boolQ, EVIDENCE)).toThrow("confidence");
+    expect(() => mapDecisionAnswer({ q: { choice: "yes", probabilities: { yes: 1, no: 0, insufficient_evidence: 0 }, confidence: "high" } }, boolQ, EVIDENCE)).toThrow("confidence");
+    expect(() => mapDecisionAnswer({ q: { choice: "yes", probabilities: { yes: 0.2, no: 0.8, insufficient_evidence: 0 }, confidence: 0.8 } }, boolQ, EVIDENCE)).toThrow("validation");
+    expect(() => mapDecisionAnswer({ q: [] }, boolQ, EVIDENCE)).toThrow("answer for q is not an object");
+    expect(() => mapDecisionAnswer({ q: { choice: "yes", probabilities: "bad", confidence: 1 } }, boolQ, EVIDENCE)).toThrow("boolean probabilities is not an object");
+    const choiceQ = { kind: "choice" as const, id: "c", text: "C?", criteria: "c", options: [{ id: "a", label: "A" }, { id: "none", label: "none" }, { id: "insufficient_evidence", label: "?" }] };
+    expect(() => mapDecisionAnswer({ c: { choice: 123, probabilities: { a: 1, none: 0, insufficient_evidence: 0 }, confidence: 1 } }, choiceQ, EVIDENCE)).toThrow("validation");
+    const scoreQ = { kind: "score" as const, id: "s", text: "Score?", criteria: "c", levels: [{ id: "a", label: "A" }, { id: "insufficient_evidence", label: "?" }] };
+    expect(mapDecisionAnswer({ s: { probabilities: { "0": 0.9, "1": 0.1 }, confidence: 0.9 } }, scoreQ, EVIDENCE)).toMatchObject({
+      kind: "score",
+      level: "a",
+      probabilities: { a: 0.9, insufficient_evidence: 0.1 },
+    });
+    expect(mapDecisionAnswer({ s: { probabilities: { "0": 0.5, "1": 0.5 }, confidence: 0.5 } }, scoreQ, EVIDENCE)).toMatchObject({
+      level: "a",
+    });
+  });
 });

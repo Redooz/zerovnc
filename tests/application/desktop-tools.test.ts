@@ -325,4 +325,84 @@ describe("tool set contract", () => {
       expect.arrayContaining(["observe_screen", "click_control", "select_record", "replace_field", "scroll_screen", "press_key", "wait_for_screen", "verify_result", "set_plan", "report_blocker"]),
     );
   });
+
+  test("acting tools refuse when deadline is too close and map interrupted/rejected/failed batch results", async () => {
+    const tight = harness({ deadlineInMs: 1_000 });
+    await tight.call("observe_screen");
+    expect((await tight.call("observe_screen")).status).toBe("refused");
+    expect((await tight.call("set_plan", { goal: "g", completion_conditions: ["c"] })).status).toBe("ok");
+    expect((await tight.call("verify_result")).status).toBe("refused");
+    tight.state.setObservation({
+      id: tight.desk.executor.latestScreenshot?.observationId ?? "none",
+      taskId: "task-1",
+      capturedAt: new Date(0),
+      width: 8,
+      height: 8,
+      frameRevision: 1,
+      screenshotRef: null,
+      elements: TEST_ELEMENTS,
+      relations: [],
+    });
+    expect((await tight.call("press_key", { key: "Tab" })).status).toBe("refused");
+
+    const h = harness();
+    await h.call("observe_screen");
+    h.desk.executor.run = async () => [{ kind: "key", status: "interrupted", reason: "stopped" }];
+    expect((await h.call("press_key", { key: "Tab" })).message).toContain("interrupted");
+    await h.call("observe_screen");
+    h.desk.executor.run = async () => [{ kind: "key", status: "rejected", reason: "stale" }];
+    expect((await h.call("press_key", { key: "Tab" })).message).toContain("rejected");
+    await h.call("observe_screen");
+    h.desk.executor.run = async () => [{ kind: "key", status: "failed", reason: "boom" }];
+    expect((await h.call("press_key", { key: "Tab" })).status).toBe("failed");
+    await h.call("observe_screen");
+    h.desk.executor.run = async () => [{ kind: "key", status: "interrupted" }];
+    expect((await h.call("press_key", { key: "Tab" })).message).toContain("stopped");
+    await h.call("observe_screen");
+    h.desk.executor.run = async () => [{ kind: "key", status: "rejected" }];
+    expect((await h.call("press_key", { key: "Tab" })).message).toContain("the action was rejected: rejected");
+    await h.call("observe_screen");
+    h.desk.executor.run = async () => [{ kind: "key", status: "failed" }];
+    expect((await h.call("press_key", { key: "Tab" })).message).toBe("the action failed: failed");
+    expect((await h.call("report_blocker", { reason: "r" })).message).toBe("blocker recorded; the task will end as failed");
+    expect((await h.call("set_plan", { goal: "g", completion_conditions: ["c1", "c2"] })).message).toBe(
+      "plan recorded with 2 completion condition(s)",
+    );
+    expect((await h.call("observe_screen")).message).toMatch(/^observed the screen: \d+ visible elements$/);
+    expect((await h.call("verify_result")).message).toContain("verification evidence from observation");
+    const nonObs = harness({ choose: chooseElement("missing") });
+    expect((await nonObs.call("click_control", { control: "Save" })).message).toBe("the observation is stale: call observe_screen before acting");
+    await nonObs.call("observe_screen");
+    expect((await nonObs.call("click_control", { control: "Save" })).message).toContain("no safe control match");
+    expect((await nonObs.call("replace_field", { field: "Save", text: "x" })).message).toContain("no safe field match");
+    expect((await nonObs.call("select_record", { identity: "nobody" })).message).toContain("no safe record match");
+    const tight2 = harness({ deadlineInMs: 1_000 });
+    expect((await tight2.call("observe_screen")).message).toBe("the task deadline is too close; no action was taken");
+  });
+
+  test("observe_screen and verify_result report failure when perception abstains", async () => {
+    const h = harness({ elements: [] });
+    expect((await h.call("observe_screen")).status).toBe("failed");
+    expect(h.state.observation).toBeNull();
+    await h.call("set_plan", { goal: "g", completion_conditions: ["c"] });
+    expect((await h.call("verify_result")).status).toBe("failed");
+    expect(h.state.observation).toBeNull();
+  });
+
+  test("scroll_screen up sends wheel-up, wait_for_screen clamps wait to remaining budget, and replace_field refuses missing field", async () => {
+    const h = harness({ choose: chooseElement("missing") });
+    await h.call("observe_screen");
+    expect((await h.call("scroll_screen", { direction: "up", steps: 1 })).status).toBe("ok");
+    expect(inputsOf(h.desk.log)).toContain("pointer:8@4,4");
+    await h.call("observe_screen");
+    expect((await h.call("replace_field", { field: "Missing", text: "x" })).status).toBe("refused");
+
+    const tight = harness({ deadlineInMs: OBSERVATION_RESERVE_MS + 500 });
+    const waited = await tight.call("wait_for_screen", { ms: 2_000 });
+    expect(waited.status).toBe("ok");
+    expect(waited.message).toContain("waited 500 ms");
+
+    const failWait = harness({ elements: [], deadlineInMs: OBSERVATION_RESERVE_MS + 500 });
+    expect((await failWait.call("wait_for_screen", { ms: 200 })).status).toBe("failed");
+  });
 });

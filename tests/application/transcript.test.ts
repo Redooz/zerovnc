@@ -91,4 +91,21 @@ describe("compactTranscript", () => {
     const click = entries.find((e) => e.kind === "tool_result" && e.toolName === "click_control");
     expect(plan && plan.kind === "tool_result" ? plan.text.length : 0).toBeGreaterThan(click && click.kind === "tool_result" ? click.text.length : 0);
   });
+
+  test("transcriptChars counts assistant text and tool calls plus tool results accurately", () => {
+    const entries: TranscriptEntry[] = [
+      { kind: "user", text: "abc" },
+      { kind: "assistant", text: "de", toolCalls: [{ id: "1", name: "f", arguments: {} }] },
+      { kind: "tool_result", toolCallId: "1", toolName: "fn", status: "ok", text: "xy" },
+    ];
+    const expected = 3 + 2 + JSON.stringify([{ id: "1", name: "f", arguments: {} }]).length + 2 + 2;
+    expect(transcriptChars(entries)).toBe(expected);
+
+    const exact = [INSTRUCTION, ...cycle(1)];
+    const exactBudget = transcriptChars(exact);
+    expect(compactTranscript(exact, { budgetChars: exactBudget, keepRecent: 1 }).report).toMatchObject({
+      shortened: 0,
+      omitted: 0,
+    });
+  });
 });

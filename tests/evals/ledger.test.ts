@@ -1,8 +1,14 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { addSpend, assertCanSpend, assertHeldOutAllowed, BudgetExceededError, emptyLedger, PHASE3_CAP_USD, remainingUsd } from "../../evals/bench/ledger.ts";
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  tempDirs.length = 0;
+});
 
 describe("spend ledger", () => {
   test("starts with the Phase 3 cap and a conservative prior-spend estimate", () => {
@@ -25,6 +31,7 @@ describe("spend ledger", () => {
 
   test("held-out confirmation is refused once the marker exists", () => {
     const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+    tempDirs.push(dir);
     const marker = join(dir, "held-out-confirmed.json");
     expect(() => assertHeldOutAllowed(marker)).not.toThrow();
     writeFileSync(marker, "{}");

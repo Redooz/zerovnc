@@ -60,5 +60,21 @@ describe("loadConfig", () => {
   test("malformed model IDs are rejected at startup", () => {
     expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", DECISION_MODEL: "bad model; drop" })).toThrow(/DECISION_MODEL/);
     expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", PERCEPTION_MODEL: "" })).toThrow(ConfigError);
+    expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", TASK_TIMEOUT_MS: "500" })).toThrow(/TASK_TIMEOUT_MS/);
+    expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", TASK_TIMEOUT_MS: String(300_000 * 12 + 1) })).toThrow(/TASK_TIMEOUT_MS/);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", LEARNING_ENABLED: "true" }).learningEnabled).toBe(true);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", LEARNING_ENABLED: "false" }).learningEnabled).toBe(false);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", OPENROUTER_PROVIDER_SORT: "none" }).providerSort).toBeNull();
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", DATABASE_PATH: "/tmp/a.db", ARTIFACT_DIR: "/tmp/art" })).toMatchObject({
+      databasePath: "/tmp/a.db",
+      artifactDir: "/tmp/art",
+    });
+    expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", PORT: "0" })).toThrow(/PORT/);
+    expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", DATABASE_PATH: "" })).toThrow(/DATABASE_PATH/);
+    expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", ARTIFACT_DIR: "" })).toThrow(/ARTIFACT_DIR/);
+    expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "" })).toThrow(/OPENROUTER_API_KEY/);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", ARTIFACT_DIR: "./art" }).artifactDir).toBe("./art");
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k" }).artifactDir).toBe("./artifacts");
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k" }).learningEnabled).toBe(false);
   });
 });

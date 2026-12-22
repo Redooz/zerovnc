@@ -24,5 +24,9 @@ describe("keysyms", () => {
     expect(keysymsForChord("Hyper+x")).toBeNull();
     expect(keysymsForChord("ctrl+")).toBeNull();
     expect(keysymsForChord("Qwerty")).toBeNull();
+    expect(keysymsForChord("")).toBeNull();
+    expect(keysymsForChord("+")).toBeNull();
+    expect(keysymsForChord(" ctrl + a ")).toEqual([0xffe3, 0x61]);
+    expect(keysymsForText(" ~\u00a0\u00ff")).toEqual([0x20, 0x7e, 0xa0, 0xff]);
   });
 });

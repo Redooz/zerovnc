@@ -67,4 +67,17 @@ describe("observation contract", () => {
     const observation = createObservation({ ...base, elements: [el("e1", { kind: "text_field", value: { state: "unknown" } })] });
     expect(findElement(observation, "e1")?.value).toEqual({ state: "unknown" });
   });
+
+  test("rejects blank observation id, invalid height/revision, and negative box origin", () => {
+    expect(() => createObservation({ ...base, id: "  " })).toThrow(/observation id/);
+    expect(() => createObservation({ ...base, width: 0 })).toThrow(/dimensions/);
+    expect(() => createObservation({ ...base, height: 0 })).toThrow(/dimensions/);
+    expect(() => createObservation({ ...base, frameRevision: -1 })).toThrow(/frame revision/);
+    expect(() => createObservation({ ...base, frameRevision: 1.5 })).toThrow(/frame revision/);
+    expect(() => createObservation({ ...base, elements: [el("e1", { box: box(-1, 0, 10, 10) })] })).toThrow(/outside the screen/);
+    expect(() => createObservation({ ...base, elements: [el("e1", { box: box(0, -1, 10, 10) })] })).toThrow(/outside the screen/);
+    expect(() => createObservation({ ...base, elements: [el("e1", { box: box(0, 10, 10, 0) })] })).toThrow(/positive size/);
+    expect(() => createObservation({ ...base, elements: [el("e1", { box: box(0, 10, 10, 795) })] })).toThrow(/outside the screen/);
+    expect(() => createObservation({ ...base, relations: [{ kind: "header_of", from: "missing", to: "e1" }] })).toThrow(/unknown element/);
+  });
 });

@@ -24,4 +24,17 @@ describe("screenshot", () => {
       createScreenshot({ observationId: " ", capturedAt: NOW, width: 1, height: 1, frameRevision: 1, rgba: new Uint8Array(4) }),
     ).toThrow(ScreenshotError);
   });
+
+  test("rejects invalid dimensions and negative or non-integer frame revisions", () => {
+    expect(() => createScreenshot({ observationId: "o", capturedAt: NOW, width: 0, height: 1, frameRevision: 0, rgba: new Uint8Array(0) })).toThrow(/positive integers/);
+    expect(() => createScreenshot({ observationId: "o", capturedAt: NOW, width: 1, height: 0, frameRevision: 0, rgba: new Uint8Array(0) })).toThrow(/positive integers/);
+    expect(() => createScreenshot({ observationId: "o", capturedAt: NOW, width: 1, height: -1, frameRevision: 0, rgba: new Uint8Array(0) })).toThrow(/positive integers/);
+    expect(() => createScreenshot({ observationId: "o", capturedAt: NOW, width: 1.5, height: 2, frameRevision: 0, rgba: new Uint8Array(12) })).toThrow(/positive integers/);
+    expect(() => createScreenshot({ observationId: "o", capturedAt: NOW, width: 1, height: 1.5, frameRevision: 0, rgba: new Uint8Array(6) })).toThrow(/positive integers/);
+    expect(() => createScreenshot({ observationId: "o", capturedAt: NOW, width: 1, height: 1, frameRevision: -1, rgba: new Uint8Array(4) })).toThrow(/non-negative integer/);
+    expect(() => createScreenshot({ observationId: "o", capturedAt: NOW, width: 1, height: 1, frameRevision: 1.2, rgba: new Uint8Array(4) })).toThrow(/non-negative integer/);
+    const zeroRev = createScreenshot({ observationId: "o", capturedAt: NOW, width: 1, height: 1, frameRevision: 0, rgba: new Uint8Array(4) });
+    expect(zeroRev.frameRevision).toBe(0);
+    expect(() => createScreenshot({ observationId: "", capturedAt: NOW, width: 1, height: 1, frameRevision: 0, rgba: new Uint8Array(4) })).toThrow(/observation id/);
+  });
 });

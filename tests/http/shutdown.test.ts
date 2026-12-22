@@ -1,9 +1,10 @@
 import { ScriptedPlanner, stubModels } from "../support/agent-doubles.ts";
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../../src/adapters/outbound/sqlite/database.ts";
+import { SqliteTaskRepository } from "../../src/adapters/outbound/sqlite/sqlite-task-repository.ts";
 import { createApp, SHUTDOWN_GRACE_MS, TRACE_FLUSH_MS, type App } from "../../src/bootstrap/server.ts";
 import type { AppConfig } from "../../src/bootstrap/config.ts";
 import type { Logger } from "../../src/application/ports/logger.ts";
@@ -83,16 +84,20 @@ async function submit(app: App, instruction: string): Promise<string> {
   return ((await response.json()) as { task_id: string }).task_id;
 }
 
-function storedStatus(id: string): { status: string; summary: string } {
+async function storedStatus(id: string): Promise<{ status: string; summary: string }> {
   const db = openDatabase(DB_PATH);
   try {
-    const row = db.query<{ status: string; summary: string }, [string]>("SELECT status, summary FROM tasks WHERE id = ?").get(id);
-    if (!row) throw new Error(`task ${id} not stored`);
-    return { status: row.status, summary: row.summary };
+    const task = await new SqliteTaskRepository(db).findById(id);
+    if (!task) throw new Error(`task ${id} not stored`);
+    return { status: task.status, summary: task.summary };
   } finally {
     db.close();
   }
 }
+
+afterAll(() => {
+  rmSync(DIR, { recursive: true, force: true });
+});
 
 describe("shutdown with active and queued tasks", () => {
   test("cancels the holder, rejects the queued task, closes the session, and sends no input afterwards", async () => {
@@ -122,14 +127,12 @@ describe("shutdown with active and queued tasks", () => {
     await app.shutdown();
     const elapsed = performance.now() - started;
 
-    const a = storedStatus(holder);
-    const b = storedStatus(queued);
+    const a = await storedStatus(holder);
+    const b = await storedStatus(queued);
     expect(a).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
     expect(b).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
     expect(sessions[0]!.closed).toBe(true);
     expect(sessions[0]!.inputsAfterClose).toBe(0);
     expect(elapsed).toBeLessThan(SHUTDOWN_GRACE_MS + TRACE_FLUSH_MS + 1_000);
   });
-
-  test("cleanup", () => rmSync(DIR, { recursive: true, force: true }));
 });

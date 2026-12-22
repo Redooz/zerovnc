@@ -256,6 +256,12 @@ describe("the loop verifies when the planner stops", () => {
     expect(verification).toHaveLength(1);
     expect(verification[0]!.payload).toMatchObject({ source: "loop", status: "ok" });
     expect(r.planner.cycles).toBe(1);
+    expect(r.traces.find((t) => t.kind === "verification")?.payload).toMatchObject({
+      cycle: 1,
+      source: "loop",
+      status: "ok",
+      results: [{ condition: "La lista filtrada se muestra", level: "supported" }],
+    });
   });
 
   test("the loop's verdict is not the planner's claim: unsupported evidence keeps the task open and is shown to the planner", async () => {
@@ -288,5 +294,144 @@ describe("the loop verifies when the planner stops", () => {
     );
     expect(r.outcome).toEqual({ kind: "finished", status: "failed", summary: "The task could not be completed: fin" });
     expect(r.traces.map((t) => t.kind)).not.toContain("stalled");
+  });
+
+  test("a single planner error resets after a successful turn, and pre-aborted signal returns stopped", async () => {
+    const r = await run(async (_input, cycle) => {
+      if (cycle === 1) return "error";
+      if (cycle === 2) return [PLAN, { name: "verify_result", args: {} }];
+      return "end";
+    });
+    expect(r.outcome).toEqual({
+      kind: "finished",
+      status: "done",
+      summary: "Task completed. Verified conditions: La lista filtrada se muestra.",
+    });
+    expect(r.planner.cycles).toBe(2);
+
+    const desk = fakeDesktop();
+    desk.controller.abort();
+    const state = new TaskRunState();
+    const perception = new PerceiveScreen({ primary: perceptionRoute(TEST_ELEMENTS), fallback: perceptionRoute(TEST_ELEMENTS), timeoutMs: 5_000 });
+    const decision = decisionRoute();
+    const grounding = new GroundingService({ primary: decision, fallback: decision, timeoutMs: 5_000 });
+    const deadlineAt = new Date(desk.clock.now().getTime() + 60_000);
+    const toolDeps: DesktopToolDeps = { taskId: "t", executor: desk.executor, perception, grounding, state, clock: desk.clock, deadlineAt, signal: desk.controller.signal };
+    const tools = createTaskToolSet(toolDeps, { now: () => desk.clock.now().getTime(), onInvocation: () => {} });
+    const stopped = await runAgentLoop({
+      instruction: INSTRUCTION,
+      planner: new ScriptedPlanner(async () => "end"),
+      tools,
+      toolDeps,
+      clock: desk.clock,
+      signal: desk.controller.signal,
+      deadlineAt,
+      trace: () => {},
+      onModelCall: () => {},
+      secrets: [],
+    });
+    expect(stopped).toEqual({ kind: "stopped" });
+  });
+
+  test("resets observeFailures after recovery, asserts trace payloads, and returns stopped on abort during observe", async () => {
+    const desk = fakeDesktop();
+    const state = new TaskRunState();
+    let perceiveCalls = 0;
+    const basePerception = new PerceiveScreen({ primary: perceptionRoute(TEST_ELEMENTS), fallback: perceptionRoute(TEST_ELEMENTS), timeoutMs: 5_000 });
+    const flakyPerception = {
+      async perceive(input: Parameters<PerceiveScreen["perceive"]>[0]) {
+        perceiveCalls += 1;
+        if (perceiveCalls <= 2) return { status: "abstained" as const, reason: "no_grounded_elements" as const, detail: "0", fallbackReason: null };
+        return basePerception.perceive(input);
+      },
+    } as unknown as PerceiveScreen;
+    const decision = decisionRoute({ level: "supported" });
+    const grounding = new GroundingService({ primary: decision, fallback: decision, timeoutMs: 5_000 });
+    const deadlineAt = new Date(desk.clock.now().getTime() + 60_000);
+    const toolDeps: DesktopToolDeps = { taskId: "t", executor: desk.executor, perception: flakyPerception, grounding, state, clock: desk.clock, deadlineAt, signal: desk.controller.signal };
+    const tools = createTaskToolSet(toolDeps, { now: () => desk.clock.now().getTime(), onInvocation: () => {} });
+    const traces: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    const out = await runAgentLoop({
+      instruction: INSTRUCTION,
+      planner: new ScriptedPlanner(async () => [PLAN, { name: "verify_result", args: {} }]),
+      tools,
+      toolDeps,
+      clock: desk.clock,
+      signal: desk.controller.signal,
+      deadlineAt,
+      trace: (kind, payload) => traces.push({ kind, payload }),
+      onModelCall: () => {},
+      secrets: [],
+    });
+    expect(out.kind).toBe("finished");
+    expect(perceiveCalls).toBe(4);
+    expect(traces.find((t) => t.kind === "tool_set")?.payload).toMatchObject({ tools: "desktop-tools.v2" });
+    expect((traces.find((t) => t.kind === "tool_set")?.payload.tool_names as string[])).toContain("observe_screen");
+    expect(traces.filter((t) => t.kind === "observation_attempt").map((t) => t.payload.status)).toEqual(["failed", "failed", "ok"]);
+    expect(traces.filter((t) => t.kind === "observation_attempt").map((t) => t.payload.cycle)).toEqual([1, 2, 3]);
+
+    const abortDesk = fakeDesktop();
+    const abortState = new TaskRunState();
+    const abortPerception = {
+      async perceive() {
+        abortDesk.controller.abort();
+        return { status: "abstained" as const, reason: "no_grounded_elements" as const, detail: "0", fallbackReason: null };
+      },
+    } as unknown as PerceiveScreen;
+    const abortDeps: DesktopToolDeps = { taskId: "t", executor: abortDesk.executor, perception: abortPerception, grounding, state: abortState, clock: abortDesk.clock, deadlineAt: new Date(abortDesk.clock.now().getTime() + 60_000), signal: abortDesk.controller.signal };
+    const abortTools = createTaskToolSet(abortDeps, { now: () => abortDesk.clock.now().getTime(), onInvocation: () => {} });
+    expect(
+      await runAgentLoop({
+        instruction: INSTRUCTION,
+        planner: new ScriptedPlanner(async () => "end"),
+        tools: abortTools,
+        toolDeps: abortDeps,
+        clock: abortDesk.clock,
+        signal: abortDesk.controller.signal,
+        deadlineAt: abortDeps.deadlineAt,
+        trace: () => {},
+        onModelCall: () => {},
+        secrets: [],
+      }),
+    ).toEqual({ kind: "stopped" });
+  });
+
+  test("records exact deadline, stalled, and verification trace payloads and returns stopped if aborted during verify", async () => {
+    const r = await run(async () => "end", { deadlineInMs: 1_000 });
+    expect(r.traces.find((t) => t.kind === "deadline_reached")?.payload).toEqual({ while: "active" });
+
+    const s = await run(async () => "end");
+    expect(s.traces.find((t) => t.kind === "stalled")?.payload).toEqual({ cycle: MAX_IDLE_CYCLES, idle_cycles: MAX_IDLE_CYCLES });
+
+    const desk = fakeDesktop();
+    const state = new TaskRunState();
+    let calls = 0;
+    const basePerception = new PerceiveScreen({ primary: perceptionRoute(TEST_ELEMENTS), fallback: perceptionRoute(TEST_ELEMENTS), timeoutMs: 5_000 });
+    const abortOnSecond = {
+      async perceive(input: Parameters<PerceiveScreen["perceive"]>[0]) {
+        calls += 1;
+        if (calls === 2) desk.controller.abort();
+        return basePerception.perceive(input);
+      },
+    } as unknown as PerceiveScreen;
+    const decision = decisionRoute({ level: "partial" });
+    const grounding = new GroundingService({ primary: decision, fallback: decision, timeoutMs: 5_000 });
+    const deadlineAt = new Date(desk.clock.now().getTime() + 60_000);
+    const deps: DesktopToolDeps = { taskId: "t", executor: desk.executor, perception: abortOnSecond, grounding, state, clock: desk.clock, deadlineAt, signal: desk.controller.signal };
+    const tools = createTaskToolSet(deps, { now: () => desk.clock.now().getTime(), onInvocation: () => {} });
+    expect(
+      await runAgentLoop({
+        instruction: INSTRUCTION,
+        planner: new ScriptedPlanner(async (_i, cycle) => (cycle === 1 ? [PLAN] : "end")),
+        tools,
+        toolDeps: deps,
+        clock: desk.clock,
+        signal: desk.controller.signal,
+        deadlineAt,
+        trace: () => {},
+        onModelCall: () => {},
+        secrets: [],
+      }),
+    ).toEqual({ kind: "stopped" });
   });
 });

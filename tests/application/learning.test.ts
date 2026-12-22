@@ -77,6 +77,7 @@ async function runTask(opts: {
       logger: { info() {}, error() {} },
     }),
     artifacts: { async storeScreenshot() { return { ref: "x.png", sha256: "0", bytes: 0 }; } },
+    executorTiming: { clickHoldMs: 1, repaintMs: 1, keyGapMs: 0 },
     agent: {
       planner: new ScriptedPlanner((async (_input: unknown, cycle: number) =>
         (opts.plan?.(cycle) ?? [{ name: "set_plan", args: PLAN }]) as never) as never),
