@@ -367,7 +367,7 @@ describe("desktop executor", () => {
   });
 
   test("records discarded action events and duration_ms when a batch aborts mid-way", async () => {
-    const { session, executor } = setup();
+    const { session } = setup();
     const traceEvents: Array<{ kind: string; payload: Record<string, unknown> }> = [];
     let t = 0;
     const traced = new DesktopExecutor({
@@ -388,6 +388,7 @@ describe("desktop executor", () => {
       },
     });
     const id = (await traced.observe()).observationId;
+    expect(traced.latestScreenshot?.observationId).toBe(id);
     session.failAt = 1;
     await traced.run([
       { kind: "click", x: 1, y: 1, observationId: id },
@@ -396,7 +397,7 @@ describe("desktop executor", () => {
     const actionEvents = traceEvents.filter((e) => e.kind === "action");
     expect(actionEvents[0]?.payload).toMatchObject({ action: "click", status: "failed", observation_id: id, duration_ms: 10 });
     expect(actionEvents[1]?.payload).toMatchObject({ action: "wait", status: "discarded", reason: null, observation_id: null, duration_ms: 0 });
-    expect(executor.latestScreenshot).toBeNull();
+    expect(traced.latestScreenshot?.observationId).toBe(id);
   });
 
   test("abortError preserves DesktopError reason, maps TimeoutError to timeout, and defaults unknown reasons", async () => {

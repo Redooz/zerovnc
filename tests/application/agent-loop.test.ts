@@ -297,17 +297,23 @@ describe("the loop verifies when the planner stops", () => {
   });
 
   test("a single planner error resets after a successful turn, and pre-aborted signal returns stopped", async () => {
-    const r = await run(async (_input, cycle) => {
-      if (cycle === 1) return "error";
-      if (cycle === 2) return [PLAN, { name: "verify_result", args: {} }];
-      return "end";
-    });
+    let verifyCalls = 0;
+    const r = await run(
+      async (_input, cycle) => {
+        if (cycle === 1) return "error";
+        if (cycle === 2) return [PLAN];
+        if (cycle === 3) return "error";
+        if (cycle === 4) return [{ name: "verify_result", args: {} }];
+        return "end";
+      },
+      { level: () => (++verifyCalls === 1 ? "partial" : "supported") },
+    );
     expect(r.outcome).toEqual({
       kind: "finished",
       status: "done",
       summary: "Task completed. Verified conditions: La lista filtrada se muestra.",
     });
-    expect(r.planner.cycles).toBe(2);
+    expect(r.planner.cycles).toBe(4);
 
     const desk = fakeDesktop();
     desk.controller.abort();
@@ -341,7 +347,11 @@ describe("the loop verifies when the planner stops", () => {
     const flakyPerception = {
       async perceive(input: Parameters<PerceiveScreen["perceive"]>[0]) {
         perceiveCalls += 1;
-        if (perceiveCalls <= 2) return { status: "abstained" as const, reason: "no_grounded_elements" as const, detail: "0", fallbackReason: null };
+        // Fail twice (below MAX_OBSERVE_FAILURES=3), recover on #3, then after press_key
+        // clears the observation, fail twice more (#4, #5) and recover on #6 and verify (#7).
+        if (perceiveCalls === 1 || perceiveCalls === 2 || perceiveCalls === 4 || perceiveCalls === 5) {
+          return { status: "abstained" as const, reason: "no_grounded_elements" as const, detail: "0", fallbackReason: null };
+        }
         return basePerception.perceive(input);
       },
     } as unknown as PerceiveScreen;
@@ -351,9 +361,15 @@ describe("the loop verifies when the planner stops", () => {
     const toolDeps: DesktopToolDeps = { taskId: "t", executor: desk.executor, perception: flakyPerception, grounding, state, clock: desk.clock, deadlineAt, signal: desk.controller.signal };
     const tools = createTaskToolSet(toolDeps, { now: () => desk.clock.now().getTime(), onInvocation: () => {} });
     const traces: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    let plannerTurns = 0;
     const out = await runAgentLoop({
       instruction: INSTRUCTION,
-      planner: new ScriptedPlanner(async () => [PLAN, { name: "verify_result", args: {} }]),
+      planner: new ScriptedPlanner(async () => {
+        plannerTurns += 1;
+        return plannerTurns === 1
+          ? [PLAN, { name: "press_key", args: { key: "Tab" } }]
+          : [{ name: "verify_result", args: {} }];
+      }),
       tools,
       toolDeps,
       clock: desk.clock,
@@ -364,11 +380,19 @@ describe("the loop verifies when the planner stops", () => {
       secrets: [],
     });
     expect(out.kind).toBe("finished");
-    expect(perceiveCalls).toBe(4);
+    if (out.kind === "finished") expect(out.status).toBe("done");
+    expect(perceiveCalls).toBe(7);
     expect(traces.find((t) => t.kind === "tool_set")?.payload).toMatchObject({ tools: "desktop-tools.v2" });
     expect((traces.find((t) => t.kind === "tool_set")?.payload.tool_names as string[])).toContain("observe_screen");
-    expect(traces.filter((t) => t.kind === "observation_attempt").map((t) => t.payload.status)).toEqual(["failed", "failed", "ok"]);
-    expect(traces.filter((t) => t.kind === "observation_attempt").map((t) => t.payload.cycle)).toEqual([1, 2, 3]);
+    expect(traces.filter((t) => t.kind === "observation_attempt").map((t) => t.payload.status)).toEqual([
+      "failed",
+      "failed",
+      "ok",
+      "failed",
+      "failed",
+      "ok",
+    ]);
+    expect(traces.filter((t) => t.kind === "observation_attempt").map((t) => t.payload.cycle)).toEqual([1, 2, 3, 4, 5, 6]);
 
     const abortDesk = fakeDesktop();
     const abortState = new TaskRunState();
@@ -433,5 +457,196 @@ describe("the loop verifies when the planner stops", () => {
         secrets: [],
       }),
     ).toEqual({ kind: "stopped" });
+  });
+
+  test("planner state snapshot caps visible elements, clips long text, shows verification/stale next steps, and caps progress", async () => {
+    const longLabel = "L".repeat(140);
+    const longValue = "V".repeat(140);
+    const elements: ObservedElement[] = [
+      { id: "e1", kind: "text_field", label: longLabel, value: { state: "text", text: longValue }, box: { x: 0, y: 0, w: 1, h: 1 }, visible: true, disabled: true },
+      { id: "e2", kind: "text_field", label: "Empty", value: { state: "empty" }, box: { x: 0, y: 1, w: 1, h: 1 }, visible: true },
+      { id: "e3", kind: "button", label: "Hidden", value: { state: "not_applicable" }, box: { x: 0, y: 2, w: 1, h: 1 }, visible: false },
+      ...Array.from({ length: 85 }, (_, i) => ({
+        id: `b${i}`,
+        kind: "button" as const,
+        label: `Btn ${i}`,
+        value: { state: "not_applicable" as const },
+        box: { x: 0, y: 0, w: 1, h: 1 },
+        visible: true,
+      })),
+    ];
+    const snapshots: string[] = [];
+    await run(
+      async (input, cycle) => {
+        const last = input.entries.at(-1);
+        if (last && last.kind === "user") snapshots.push(last.text);
+        if (cycle === 1) return [PLAN, { name: "verify_result", args: {} }];
+        if (cycle === 2) return [{ name: "press_key", args: { key: "Tab" } }];
+        return [{ name: "report_blocker", args: { reason: "done" } }];
+      },
+      { elements, level: "partial" },
+    );
+
+    expect(snapshots[0]).toContain("Time left: 300 s.");
+    expect(snapshots[0]).toContain("Plan: none yet. Call set_plan first.");
+    expect(snapshots[0]).toContain("Observation obs-1 (fresh). Visible elements (80 shown):");
+    expect(snapshots[0]).not.toContain('"Hidden"');
+    expect(snapshots[0]).toContain(`- text_field "${"L".repeat(117)}..." = "${"V".repeat(117)}..." (disabled)`);
+    expect(snapshots[0]).toContain('- text_field "Empty" (empty)');
+    expect(snapshots[0]).toContain('- button "Btn 0"');
+    expect(snapshots[0]).toContain("Verification: not run yet. Call verify_result when the completion conditions look met.");
+    expect(snapshots[0]).toContain("Blocker: none");
+    expect(snapshots[0]).toContain("Choose the next tool calls.");
+
+    expect(snapshots[1]).toContain(`Plan goal: ${PLAN.args.goal}`);
+    expect(snapshots[1]).toContain("- La lista filtrada se muestra");
+    expect(snapshots[1]).toContain("Verification: not passed. Not supported: La lista filtrada se muestra (partial).");
+    expect(snapshots[1]).toContain("Next: act to make the unsupported fact visible on screen");
+
+    expect(snapshots[2]).toContain("Verification: stale: the screen or plan changed after it. Call verify_result again.");
+    expect(snapshots[2]).toContain("Next: call verify_result again before finishing.");
+    expect(snapshots[2]).toContain("Recent tool results:");
+  });
+
+  test("planner state snapshot slices recent tool results to the last 10 entries and clips long messages", async () => {
+    const snapshots: string[] = [];
+    await run(
+      async (input, cycle) => {
+        const last = input.entries.at(-1);
+        if (last && last.kind === "user") snapshots.push(last.text);
+        if (cycle <= 11) {
+          return [{ name: "set_plan", args: { goal: `g-${cycle}`, completion_conditions: [cycle === 11 ? "M".repeat(220) : `cond-${cycle}`] } }];
+        }
+        if (cycle === 12) return [{ name: "report_blocker", args: { reason: "done" } }];
+        return "end";
+      },
+      { level: "partial" },
+    );
+    const afterEleven = snapshots[11]!;
+    expect(afterEleven).toContain("Recent tool results:");
+    expect(afterEleven).toContain("- verify_result (automatic):");
+    const shownLines = afterEleven
+      .split("\n")
+      .slice(afterEleven.split("\n").indexOf("Recent tool results:") + 1)
+      .filter((line) => line.startsWith("- "));
+    expect(shownLines).toHaveLength(10);
+    expect(shownLines.some((line) => line.includes("observe_screen"))).toBe(false);
+    expect(shownLines.at(-1)).toMatch(/\.\.\.$/);
+  });
+
+  test("planner state snapshot floors fractional remaining seconds", async () => {
+    const desk = fakeDesktop({ deadlineInMs: 10_900 });
+    const state = new TaskRunState();
+    const perception = new PerceiveScreen({ primary: perceptionRoute(TEST_ELEMENTS), fallback: perceptionRoute(TEST_ELEMENTS), timeoutMs: 5_000 });
+    const decision = decisionRoute();
+    const grounding = new GroundingService({ primary: decision, fallback: decision, timeoutMs: 5_000 });
+    const deadlineAt = new Date(desk.clock.now().getTime() + 10_900);
+    const toolDeps: DesktopToolDeps = { taskId: "t", executor: desk.executor, perception, grounding, state, clock: desk.clock, deadlineAt, signal: desk.controller.signal };
+    const tools = createTaskToolSet(toolDeps, { now: () => desk.clock.now().getTime(), onInvocation: () => {} });
+    const snapshots: string[] = [];
+    await runAgentLoop({
+      instruction: INSTRUCTION,
+      planner: new ScriptedPlanner(async (input) => {
+        const last = input.entries.at(-1);
+        if (last && last.kind === "user") snapshots.push(last.text);
+        return "end";
+      }),
+      tools,
+      toolDeps,
+      clock: desk.clock,
+      signal: desk.controller.signal,
+      deadlineAt,
+      trace: () => {},
+      onModelCall: () => {},
+      secrets: [],
+    });
+    expect(snapshots[0]).toContain("Time left: 10 s.");
+  });
+
+  test("planner state formatting handles exact 120-char labels, whitespace collapsing, non-disabled elements, and planner abort/text traces", async () => {
+    const exact120 = "A".repeat(120);
+    const elements: ObservedElement[] = [
+      { id: "e1", kind: "button", label: "Save   Now", value: { state: "not_applicable" }, box: { x: 0, y: 0, w: 1, h: 1 }, visible: true, disabled: false },
+      { id: "e2", kind: "text_field", label: exact120, value: { state: "text", text: "ok" }, box: { x: 0, y: 1, w: 1, h: 1 }, visible: true },
+    ];
+    const snapshots: string[] = [];
+    const r = await run(
+      async (input, cycle) => {
+        const last = input.entries.at(-1);
+        if (last && last.kind === "user") snapshots.push(last.text);
+        if (cycle === 1) return [PLAN, { name: "verify_result", args: {} }];
+        return "end";
+      },
+      { elements, level: "supported", deadlineInMs: 3_000 },
+    );
+    expect(r.outcome.kind).toBe("finished");
+    expect(snapshots[0]).toContain("Time left: 3 s.");
+    expect(snapshots[0]).toContain('- button "Save Now"');
+    expect(snapshots[0]).not.toContain("(disabled)");
+    expect(snapshots[0]).not.toContain("(empty)");
+    expect(snapshots[0]).toContain(`- text_field "${exact120}" = "ok"`);
+
+    const desk = fakeDesktop();
+    const state = new TaskRunState();
+    const perception = new PerceiveScreen({ primary: perceptionRoute(TEST_ELEMENTS), fallback: perceptionRoute(TEST_ELEMENTS), timeoutMs: 5_000 });
+    const decision = decisionRoute();
+    const grounding = new GroundingService({ primary: decision, fallback: decision, timeoutMs: 5_000 });
+    const deadlineAt = new Date(desk.clock.now().getTime() + 60_000);
+    const deps: DesktopToolDeps = { taskId: "t", executor: desk.executor, perception, grounding, state, clock: desk.clock, deadlineAt, signal: desk.controller.signal };
+    const tools = createTaskToolSet(deps, { now: () => desk.clock.now().getTime(), onInvocation: () => {} });
+    const abortTraces: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    expect(
+      await runAgentLoop({
+        instruction: INSTRUCTION,
+        planner: {
+          async runCycle() {
+            return { appended: [], text: "stopping", stop: "aborted", failure: null, promptVersion: "p.v1", toolCalls: 0 };
+          },
+        },
+        tools,
+        toolDeps: deps,
+        clock: desk.clock,
+        signal: desk.controller.signal,
+        deadlineAt,
+        trace: (kind, payload) => abortTraces.push({ kind, payload }),
+        onModelCall: () => {},
+        secrets: [],
+      }),
+    ).toEqual({ kind: "stopped" });
+
+    const textTraces: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    await runAgentLoop({
+      instruction: INSTRUCTION,
+      planner: {
+        async runCycle() {
+          return { appended: [], text: "planner thought", stop: "end_of_turn", failure: null, promptVersion: "p.v1", toolCalls: 0 };
+        },
+      },
+      tools,
+      toolDeps: deps,
+      clock: desk.clock,
+      signal: desk.controller.signal,
+      deadlineAt,
+      trace: (kind, payload) => textTraces.push({ kind, payload }),
+      onModelCall: () => {},
+      secrets: [],
+    });
+    expect(textTraces.find((t) => t.kind === "plan")?.payload).toEqual({
+      cycle: 1,
+      text: "planner thought",
+    });
+    expect(textTraces.find((t) => t.kind === "planner_cycle" && t.payload.phase === "start")?.payload).toMatchObject({
+      cycle: 1,
+      phase: "start",
+      entries: 2,
+    });
+    expect(textTraces.find((t) => t.kind === "planner_cycle" && t.payload.phase === "end")?.payload).toEqual({
+      cycle: 1,
+      phase: "end",
+      stop: "end_of_turn",
+      tool_calls: 0,
+      prompt_version: "p.v1",
+      failure: null,
+    });
   });
 });

@@ -449,12 +449,25 @@ describe("Pi mapping", () => {
     }
   });
 
-  test("returns aborted immediately when signal is already aborted and skips empty assistant text", async () => {
-    const { client } = scriptedClient([reply({ content: "first" }), reply({ content: "" })]);
+  test("returns aborted immediately when signal is already aborted", async () => {
+    const { client, calls } = scriptedClient([reply({ content: "should-not-run" })]);
     const { tools, planner } = setup(client);
     const preAborted = new AbortController();
     preAborted.abort();
     tools.beginCycle();
     expect((await planner.runCycle(cycleInput(tools, preAborted, []))).stop).toBe("aborted");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("skips empty assistant text when selecting the cycle summary text", async () => {
+    const { client } = scriptedClient([
+      reply({ content: "first", toolCalls: [{ id: "tc1", name: "set_plan", arguments: JSON.stringify({ goal: "g", completion_conditions: ["c"] }) }] }),
+      reply({ content: "" }),
+    ]);
+    const { tools, planner } = setup(client);
+    tools.beginCycle();
+    const result = await planner.runCycle(cycleInput(tools, new AbortController(), []));
+    expect(result.stop).toBe("end_of_turn");
+    expect(result.text).toBe("first");
   });
 });

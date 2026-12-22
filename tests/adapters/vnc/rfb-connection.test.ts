@@ -32,6 +32,7 @@ class FakeRfbServer {
   readonly reader = new RfbReader();
   readonly requests: UpdateRequest[] = [];
   readonly inputs: Uint8Array[] = [];
+  readonly encodings: number[][] = [];
   readonly transport: ByteTransport;
   private pending = new Uint8Array(0);
   private stage: "version" | "security" | "response" | "clientInit" | "messages" | "done" = "version";
@@ -105,6 +106,13 @@ class FakeRfbServer {
           if (this.pending.length < size) return;
           const message = this.consume(size);
           if (type === 4 || type === 5) this.inputs.push(message);
+          if (type === 2) {
+            const v = new DataView(message.buffer, message.byteOffset, message.byteLength);
+            const count = v.getUint16(2);
+            const list: number[] = [];
+            for (let i = 0; i < count; i++) list.push(v.getInt32(4 + i * 4, false));
+            this.encodings.push(list);
+          }
           if (type === 3) {
             const v = new DataView(message.buffer, message.byteOffset, message.byteLength);
             const request: UpdateRequest = {
@@ -647,8 +655,7 @@ describe("RFB handshake and protocol edge cases", () => {
     conn.close();
     conn.close();
 
-    const { DEFAULT_ENCODINGS } = await import("../../../src/adapters/outbound/vnc/rfb-connection.ts");
-    expect(DEFAULT_ENCODINGS).toEqual([0, 1]);
+    expect(server.encodings).toEqual([[0, 1]]);
 
     const yOverflow = concat(
       Uint8Array.of(2 | 8),

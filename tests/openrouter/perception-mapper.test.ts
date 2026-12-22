@@ -1,49 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { expandCompactElement, mapPerceptionReply } from "../../src/adapters/outbound/openrouter/perception-mapper.ts";
+import { mapPerceptionReply } from "../../src/adapters/outbound/openrouter/perception-mapper.ts";
 import { ModelCallError } from "../../src/application/ports/model-call-error.ts";
 
 const SCREEN = { width: 100, height: 100 };
-
-describe("expandCompactElement", () => {
-  test("passes through primitives, null, arrays, non-compact objects, and already-expanded objects", () => {
-    expect(expandCompactElement("x")).toBe("x");
-    expect(expandCompactElement(null)).toBeNull();
-    expect(expandCompactElement([1, 2])).toEqual([1, 2]);
-    const plain = { id: "a", foo: "bar" };
-    expect(expandCompactElement(plain)).toBe(plain);
-    const expanded = { k: "button", kind: "button", b: [0, 0, 1, 1] };
-    expect(expandCompactElement(expanded)).toBe(expanded);
-  });
-
-  test("expands compact elements with text, empty, unknown, invalid, hidden, and disabled fields", () => {
-    expect(expandCompactElement({ i: "e1", l: "Save", k: "button", b: [1, 2, 10, 20], v: "ok", h: 1, d: 1 })).toEqual({
-      id: "e1",
-      label: "Save",
-      kind: "button",
-      value: { state: "text", text: "ok" },
-      box: { x: 1, y: 2, w: 10, h: 20 },
-      visible: false,
-      disabled: true,
-    });
-    expect(expandCompactElement({ i: "e2", k: "text_field", b: [0, 0, 5, 5], s: "empty", h: true, d: true })).toMatchObject({
-      label: "",
-      value: { state: "empty" },
-      visible: false,
-      disabled: true,
-    });
-    expect(expandCompactElement({ i: "e3", k: "text_field", b: [0, 0, 5, 5], s: "unknown" })).toMatchObject({
-      value: { state: "unknown" },
-      visible: true,
-    });
-    expect(expandCompactElement({ i: "e4", k: "text_field", b: [0, 0, 5], s: "bogus" })).toMatchObject({
-      value: { state: "invalid" },
-      box: undefined,
-    });
-    expect(expandCompactElement({ i: "e5", k: "text_field", b: [0, 0, 5, 5], v: 123 })).toMatchObject({
-      value: { state: "invalid" },
-    });
-  });
-});
 
 describe("mapPerceptionReply", () => {
   test("rejects non-JSON and replies missing an elements list", () => {
@@ -51,7 +10,56 @@ describe("mapPerceptionReply", () => {
     expect(() => mapPerceptionReply('{"foo":1}', SCREEN)).toThrow("elements list");
   });
 
-  test("repairs invalid value states, rejects schema/duplicate/bounds errors, caps notes at 10, and filters relations", () => {
+  test("maps compact elements across text, empty, unknown, invalid, hidden, and disabled states", () => {
+    const reply = JSON.stringify({
+      elements: [
+        { i: "e1", l: "Save", k: "button", b: [1, 2, 10, 20], v: "ok", h: 1, d: 1 },
+        { i: "e2", k: "text_field", b: [0, 0, 5, 5], s: "empty", h: true, d: true },
+        { i: "e3", k: "text_field", b: [10, 0, 5, 5], s: "unknown" },
+        { i: "e4", k: "text_field", b: [20, 0, 5], s: "bogus" },
+        { i: "e5", k: "text_field", b: [30, 0, 5, 5], v: 123 },
+        { i: "e6", l: "Plain", k: "button", b: [40, 0, 5, 5] },
+        { id: "full", label: "Full", kind: "button", value: { state: "not_applicable" }, box: { x: 50, y: 0, w: 5, h: 5 }, visible: true },
+        { i: "e7", l: "Flags", k: "button", b: [60, 0, 5, 5], h: 0, d: 0 },
+      ],
+      relations: [],
+    });
+    const draft = mapPerceptionReply(reply, SCREEN);
+    expect(draft.elements.find((e) => e.id === "e1")).toMatchObject({
+      label: "Save",
+      kind: "button",
+      value: { state: "text", text: "ok" },
+      box: { x: 1, y: 2, w: 10, h: 20 },
+      visible: false,
+      disabled: true,
+    });
+    expect(draft.elements.find((e) => e.id === "e2")).toMatchObject({
+      label: "",
+      value: { state: "empty" },
+      visible: false,
+      disabled: true,
+    });
+    expect(draft.elements.find((e) => e.id === "e3")).toMatchObject({
+      value: { state: "unknown" },
+      visible: true,
+    });
+    expect(draft.elements.find((e) => e.id === "e4")).toBeUndefined();
+    expect(draft.elements.find((e) => e.id === "e5")).toMatchObject({
+      value: { state: "unknown" },
+    });
+    expect(draft.elements.find((e) => e.id === "e6")).toMatchObject({
+      label: "Plain",
+      value: { state: "not_applicable" },
+      visible: true,
+    });
+    expect(draft.elements.find((e) => e.id === "full")).toMatchObject({ label: "Full", kind: "button", visible: true });
+    expect(draft.elements.find((e) => e.id === "e7")).toMatchObject({ visible: true });
+    expect(draft.elements.find((e) => e.id === "e7")?.disabled).toBeUndefined();
+    expect(draft.rejectedElements).toBe(1);
+    expect(draft.rejections?.some((r) => r.startsWith("e5:") && r.includes("repaired to unknown"))).toBe(true);
+  });
+
+  test("caps rejection notes at 10, rejects duplicate/oob/schema errors, and filters invalid relations", () => {
     const fenced = "```json\n" + JSON.stringify({
       elements: [
         { i: "e1", l: "Save", k: "button", b: [1, 1, 10, 10], v: 999 },

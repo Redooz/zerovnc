@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   CANCELLED_SUMMARY,
   DEADLINE_SUMMARY,
@@ -89,8 +89,15 @@ class LoggingTaskRepository implements TaskRepository {
   }
 }
 
+const openDatabases: Array<ReturnType<typeof openDatabase>> = [];
+
+afterEach(() => {
+  while (openDatabases.length > 0) openDatabases.pop()?.close();
+});
+
 function harness() {
   const database = openDatabase(":memory:");
+  openDatabases.push(database);
   const desks = new ScriptedDesks();
   const repository = new LoggingTaskRepository(new SqliteTaskRepository(database), desks.log);
   const traceRepository = new SqliteTraceRepository(database);
@@ -409,18 +416,70 @@ describe("task execution with desktop ownership", () => {
     expect(seenPrompts.some((p) => p.includes("Previously verified"))).toBe(true);
   });
 
-  test("TaskRunState caps progress at 30 entries and dedups/ignores blank acted subjects", async () => {
+  test("tool seam caps progress at 30 entries and ExecuteTask dedups acted subjects in saved notes", async () => {
+    const { fakeDesktop } = await import("../support/fake-desktop.ts");
+    const { createTaskToolSet } = await import("../../src/application/tools/desktop-tools.ts");
     const { TaskRunState } = await import("../../src/application/tools/run-state.ts");
+    const { GroundingService } = await import("../../src/application/grounding/grounding-service.ts");
+    const { PerceiveScreen } = await import("../../src/application/perception/perceive-screen.ts");
+    const { chooseElement, decisionRoute, perceptionRoute, TEST_ELEMENTS } = await import("../support/agent-doubles.ts");
+    const { SqliteKnowledgeRepository } = await import("../../src/adapters/outbound/sqlite/sqlite-knowledge-repository.ts");
+    const desk = fakeDesktop();
     const state = new TaskRunState();
+    const decision = decisionRoute({ choose: chooseElement("save") });
+    const tools = createTaskToolSet(
+      {
+        taskId: "t-cap",
+        executor: desk.executor,
+        perception: new PerceiveScreen({ primary: perceptionRoute(TEST_ELEMENTS), fallback: perceptionRoute(TEST_ELEMENTS), timeoutMs: 5_000 }),
+        grounding: new GroundingService({ primary: decision, fallback: decision, timeoutMs: 5_000 }),
+        state,
+        clock: desk.clock,
+        deadlineAt: new Date(desk.clock.now().getTime() + 60_000),
+        signal: desk.controller.signal,
+      },
+      { now: () => desk.clock.now().getTime(), onInvocation: () => {} },
+    );
+    let callId = 0;
+    const ctx = () => ({ invocationId: `inv-${++callId}`, signal: desk.controller.signal });
     for (let i = 1; i <= 35; i++) {
-      state.note({ tool: "t", status: "ok", message: `m-${i}` });
+      tools.beginCycle();
+      await tools.invoke("set_plan", { goal: `goal-${i}`, completion_conditions: [`cond-${i}`] }, ctx());
     }
     expect(state.progress).toHaveLength(30);
-    expect(state.progress[0]?.message).toBe("m-6");
-    state.noteActed("   ");
-    state.noteActed('clicked "Save"');
-    state.noteActed('clicked "Save"');
-    expect(state.actedSubjects).toEqual(['clicked "Save"']);
+    expect(state.progress[0]?.message).toBe("plan recorded with 1 completion condition(s)");
+
+    const h = harness();
+    const task = await newTask(h, "wss://desk-dedup");
+    const knowledge = new SqliteKnowledgeRepository(h.database);
+    const exec = new ExecuteTask({
+      repository: h.repository,
+      clock,
+      ids: counterIds(),
+      ownership: new DesktopOwnership(clock),
+      sessions: h.desks,
+      trace: h.trace,
+      artifacts: { async storeScreenshot() { return { ref: "x", sha256: "0", bytes: 0 }; } },
+      executorTiming: { clickHoldMs: 0, repaintMs: 0, keyGapMs: 0 },
+      agent: {
+        planner: new ScriptedPlanner(async (_in, cycle) => {
+          if (cycle === 1) return [{ name: "set_plan", args: { goal: "Save", completion_conditions: ["Saved"] } }, { name: "click_control", args: { control: "Guardar" } }];
+          if (cycle === 2) return [{ name: "click_control", args: { control: "Guardar" } }];
+          return [{ name: "verify_result", args: {} }];
+        }),
+        perception: { primary: perceptionRoute(TEST_ELEMENTS), fallback: perceptionRoute(TEST_ELEMENTS), timeoutMs: 5_000 },
+        perceptionCacheVersion: "test",
+        grounding: { primary: decisionRoute({ choose: chooseElement("save"), level: "supported" }), fallback: decisionRoute({ choose: chooseElement("save"), level: "supported" }), timeoutMs: 5_000 },
+        frameCache: { maxEntries: 4, ttlMs: 60_000 },
+        learning: true,
+        knowledge,
+      },
+    });
+    await exec.execute({ taskId: task.id, desktop: task.desktop, signal: new AbortController().signal });
+    const { appKeyOf } = await import("../../src/application/knowledge/knowledge.ts");
+    const saved = await knowledge.forApp(appKeyOf(task.desktop.url), 10);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.steps).toEqual(['clicked "Guardar"']);
   });
 
   test("records knowledge_error reason unknown for non-Error throw and active cancelled/expired trace payloads", async () => {

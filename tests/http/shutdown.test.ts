@@ -118,21 +118,25 @@ describe("shutdown with active and queued tasks", () => {
       planner: new ScriptedPlanner(async () => "end"),
     });
 
-    const holder = await submit(app, "Tarea que ocupa el escritorio");
-    const queued = await submit(app, "Tarea en cola");
-    for (let i = 0; i < 400 && sessions.length === 0; i++) await Bun.sleep(5);
-    expect(sessions.length).toBe(1);
+    try {
+      const holder = await submit(app, "Tarea que ocupa el escritorio");
+      const queued = await submit(app, "Tarea en cola");
+      for (let i = 0; i < 400 && sessions.length === 0; i++) await Bun.sleep(5);
+      expect(sessions.length).toBe(1);
 
-    const started = performance.now();
-    await app.shutdown();
-    const elapsed = performance.now() - started;
+      const started = performance.now();
+      await app.shutdown();
+      const elapsed = performance.now() - started;
 
-    const a = await storedStatus(holder);
-    const b = await storedStatus(queued);
-    expect(a).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
-    expect(b).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
-    expect(sessions[0]!.closed).toBe(true);
-    expect(sessions[0]!.inputsAfterClose).toBe(0);
-    expect(elapsed).toBeLessThan(SHUTDOWN_GRACE_MS + TRACE_FLUSH_MS + 1_000);
+      const a = await storedStatus(holder);
+      const b = await storedStatus(queued);
+      expect(a).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
+      expect(b).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
+      expect(sessions[0]!.closed).toBe(true);
+      expect(sessions[0]!.inputsAfterClose).toBe(0);
+      expect(elapsed).toBeLessThan(SHUTDOWN_GRACE_MS + TRACE_FLUSH_MS + 1_000);
+    } finally {
+      await app.shutdown();
+    }
   });
 });

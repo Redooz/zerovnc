@@ -327,23 +327,15 @@ describe("tool set contract", () => {
   });
 
   test("acting tools refuse when deadline is too close and map interrupted/rejected/failed batch results", async () => {
-    const tight = harness({ deadlineInMs: 1_000 });
-    await tight.call("observe_screen");
-    expect((await tight.call("observe_screen")).status).toBe("refused");
+    const tight = harness({ deadlineInMs: OBSERVATION_RESERVE_MS + 5_000 });
+    expect((await tight.call("observe_screen")).status).toBe("ok");
     expect((await tight.call("set_plan", { goal: "g", completion_conditions: ["c"] })).status).toBe("ok");
-    expect((await tight.call("verify_result")).status).toBe("refused");
-    tight.state.setObservation({
-      id: tight.desk.executor.latestScreenshot?.observationId ?? "none",
-      taskId: "task-1",
-      capturedAt: new Date(0),
-      width: 8,
-      height: 8,
-      frameRevision: 1,
-      screenshotRef: null,
-      elements: TEST_ELEMENTS,
-      relations: [],
-    });
-    expect((await tight.call("press_key", { key: "Tab" })).status).toBe("refused");
+    tight.desk.clock.advance(OBSERVATION_RESERVE_MS + 2_500);
+    expect((await tight.call("observe_screen")).message).toContain("deadline");
+    expect((await tight.call("verify_result")).message).toContain("deadline");
+    const deadlineKey = await tight.call("press_key", { key: "Tab" });
+    expect(deadlineKey.status).toBe("refused");
+    expect(deadlineKey.message).toBe("the task deadline is too close; no action was taken");
 
     const h = harness();
     await h.call("observe_screen");

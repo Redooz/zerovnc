@@ -28,13 +28,19 @@ describe("loadConfig", () => {
   test("provider routing is off by default and can be enabled", () => {
     const base = { AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k" };
     expect(loadConfig(base).providerSort).toBeNull();
-    expect(loadConfig({ ...base, OPENROUTER_PROVIDER_SORT: "throughput" }).providerSort).toBe("throughput");
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", OPENROUTER_PROVIDER_SORT: "throughput" }).providerSort).toBe("throughput");
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", OPENROUTER_PROVIDER_SORT: "latency" }).providerSort).toBe("latency");
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", OPENROUTER_PROVIDER_SORT: "price" }).providerSort).toBe("price");
     expect(() => loadConfig({ ...base, OPENROUTER_PROVIDER_SORT: "fastest" })).toThrow(ConfigError);
   });
 
   test("rejects a missing OpenRouter key and out-of-range port", () => {
     expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN })).toThrow(ConfigError);
     expect(() => loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", PORT: "70000" })).toThrow(ConfigError);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", PORT: "1" }).port).toBe(1);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", PORT: "65535" }).port).toBe(65535);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", TASK_TIMEOUT_MS: "1000" }).taskTimeoutMs).toBe(1000);
+    expect(loadConfig({ AGENT_BEARER_TOKEN: TOKEN, OPENROUTER_API_KEY: "k", TASK_TIMEOUT_MS: String(300_000 * 12) }).taskTimeoutMs).toBe(300_000 * 12);
   });
 
   test("model IDs default to the Phase 3 choices and can be overridden without code changes", () => {
