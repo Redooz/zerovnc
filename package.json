@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "start": "bun run src/bootstrap/main.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
+    "lint": "bun lint",
     "test": "bun test",
+    "test:mutation": "stryker run",
+    "test:mutation:incremental": "stryker run --incremental",
     "eval": "bun run evals/runner.ts",
     "timeline": "bun run src/bootstrap/timeline.ts",
     "bench:desktop": "bun run src/bootstrap/bench-desktop.ts",
@@ -22,7 +25,9 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@hughescr/stryker-bun-runner": "1.8.3",
+    "@stryker-mutator/core": "10.2.0",
     "@types/bun": "1.5.0",
-    "typescript": "7.1.2"
+    "typescript": "6.0.3"
   }
 }
