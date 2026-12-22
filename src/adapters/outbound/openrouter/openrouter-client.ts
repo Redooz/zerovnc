@@ -207,8 +207,11 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function parseUsage(record: Record<string, unknown>, requestedModel: string): {
-  readonly servedBy: string;
+function readServedBy(record: Record<string, unknown>, requestedModel: string): string {
+  return typeof record.model === "string" && record.model !== "" ? record.model : requestedModel;
+}
+
+function parseUsage(record: Record<string, unknown>): {
   readonly promptTokens: number | null;
   readonly completionTokens: number | null;
   readonly cacheReadTokens: number | null;
@@ -217,9 +220,7 @@ function parseUsage(record: Record<string, unknown>, requestedModel: string): {
 } {
   const usage = (record.usage ?? {}) as Record<string, unknown>;
   const details = (usage.prompt_tokens_details ?? {}) as Record<string, unknown>;
-  const servedBy = typeof record.model === "string" && record.model !== "" ? record.model : requestedModel;
   return {
-    servedBy,
     promptTokens: numberOrNull(usage.prompt_tokens),
     completionTokens: numberOrNull(usage.completion_tokens),
     cacheReadTokens: numberOrNull(details.cached_tokens),
@@ -240,7 +241,8 @@ function parseChatBody(body: unknown, requestedModel: string, latencyMs: number)
   return {
     content,
     finishReason: typeof first?.finish_reason === "string" ? first.finish_reason : null,
-    ...parseUsage(record, requestedModel),
+    servedBy: readServedBy(record, requestedModel),
+    ...parseUsage(record),
     latencyMs,
   };
 }
@@ -270,7 +272,7 @@ function parseToolChatBody(body: unknown, requestedModel: string, latencyMs: num
         content: "",
         toolCalls: [],
         finishReason,
-        servedBy: parseUsage(record, requestedModel).servedBy,
+        servedBy: readServedBy(record, requestedModel),
         promptTokens: null,
         completionTokens: null,
         cacheReadTokens: null,
@@ -285,7 +287,8 @@ function parseToolChatBody(body: unknown, requestedModel: string, latencyMs: num
     content,
     toolCalls,
     finishReason,
-    ...parseUsage(record, requestedModel),
+    servedBy: readServedBy(record, requestedModel),
+    ...parseUsage(record),
     latencyMs,
   };
 }
@@ -294,10 +297,9 @@ function parseDecisionsBody(body: unknown, requestedModel: string, latencyMs: nu
   const record = asRecord(body, "decisions body");
   const answers = asRecord(record.answers, "decisions answers");
   const usage = (record.usage ?? {}) as Record<string, unknown>;
-  const servedBy = parseUsage(record, requestedModel).servedBy;
   return {
     answers,
-    servedBy,
+    servedBy: readServedBy(record, requestedModel),
     promptTokens: numberOrNull(usage.input_tokens),
     completionTokens: numberOrNull(usage.output_tokens),
     costUsd: numberOrNull(usage.cost),

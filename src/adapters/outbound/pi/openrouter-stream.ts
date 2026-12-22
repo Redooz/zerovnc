@@ -27,12 +27,9 @@ export interface OpenRouterStreamOptions {
   readonly onCall: (event: ModelCallEvent) => void;
 }
 
-class PlannerCallFailure {
-  constructor(
-    readonly cause: unknown,
-    readonly fallbackReason: string | null,
-  ) {}
-}
+type PlannerCallOutcome =
+  | { readonly ok: true; readonly reply: ToolChatReply; readonly fallbackReason: string | null }
+  | { readonly ok: false; readonly error: unknown; readonly fallbackReason: string | null };
 
 export function toWireMessages(context: TranscriptContext, cacheBreakpoint: boolean): WireMessage[] {
   const out: WireMessage[] = [];
@@ -107,8 +104,12 @@ async function drive(
   const push = (event: AssistantMessageEvent): void => stream.push(event);
   push({ type: "start", partial });
 
+  let fallbackReason: string | null = null;
   try {
-    const { reply, fallbackReason } = await callPlannerWithFallback(options, context, signal);
+    const called = await callPlannerWithFallback(options, context, signal);
+    fallbackReason = called.fallbackReason;
+    if (!called.ok) throw called.error;
+    const { reply } = called;
     emitReplyEvents(partial, reply, push);
     partial.usage = toPiUsage(reply);
     partial.model = reply.servedBy;
@@ -119,9 +120,7 @@ async function drive(
       reason: partial.stopReason === "length" ? "length" : partial.stopReason === "toolUse" ? "toolUse" : "stop",
       message: partial,
     });
-  } catch (thrown) {
-    const error = thrown instanceof PlannerCallFailure ? thrown.cause : thrown;
-    const fallbackReason = thrown instanceof PlannerCallFailure ? thrown.fallbackReason : null;
+  } catch (error) {
     const kind = error instanceof ModelCallError ? error.kind : "unexpected";
     const aborted = signal.aborted;
     const failure: AssistantMessage = {
@@ -138,7 +137,7 @@ async function callPlannerWithFallback(
   options: OpenRouterStreamOptions,
   context: TranscriptContext,
   signal: AbortSignal,
-): Promise<{ readonly reply: ToolChatReply; readonly fallbackReason: string | null }> {
+): Promise<PlannerCallOutcome> {
   const attempt = (model: string): Promise<ToolChatReply> => {
     const call: ToolChatCall = {
       model,
@@ -151,16 +150,16 @@ async function callPlannerWithFallback(
     return options.client.completeWithTools(call);
   };
   try {
-    return { reply: await attempt(options.primaryModel), fallbackReason: null };
+    return { ok: true, reply: await attempt(options.primaryModel), fallbackReason: null };
   } catch (error) {
     if (!isFallbackEligible(error) || signal.aborted || options.fallbackModel === null) {
-      throw new PlannerCallFailure(error, null);
+      return { ok: false, error, fallbackReason: null };
     }
     const fallbackReason = `${options.primaryModel}: ${error.kind}`;
     try {
-      return { reply: await attempt(options.fallbackModel), fallbackReason };
+      return { ok: true, reply: await attempt(options.fallbackModel), fallbackReason };
     } catch (fallbackError) {
-      throw new PlannerCallFailure(fallbackError, fallbackReason);
+      return { ok: false, error: fallbackError, fallbackReason };
     }
   }
 }
