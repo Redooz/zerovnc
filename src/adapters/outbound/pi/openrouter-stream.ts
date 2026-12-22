@@ -13,7 +13,7 @@ import {
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { ModelCallError, isFallbackEligible } from "../../../application/ports/model-call-error.ts";
 import type { ModelCallEvent } from "../../../application/ports/model-call-observer.ts";
-import type { OpenRouterClient, ToolChatCall, WireMessage, WireTool } from "../openrouter/openrouter-client.ts";
+import type { OpenRouterClient, ToolChatCall, ToolChatReply, WireMessage, WireTool } from "../openrouter/openrouter-client.ts";
 import { PI_API, PI_PROVIDER, zeroUsage } from "./pi-transcript-mapper.ts";
 
 export interface OpenRouterStreamOptions {
@@ -26,6 +26,10 @@ export interface OpenRouterStreamOptions {
   readonly cacheBreakpoint: (model: string) => boolean;
   readonly onCall: (event: ModelCallEvent) => void;
 }
+
+type PlannerCallOutcome =
+  | { readonly ok: true; readonly reply: ToolChatReply; readonly fallbackReason: string | null }
+  | { readonly ok: false; readonly error: unknown; readonly fallbackReason: string | null };
 
 export function toWireMessages(context: TranscriptContext, cacheBreakpoint: boolean): WireMessage[] {
   const out: WireMessage[] = [];
@@ -100,61 +104,17 @@ async function drive(
   const push = (event: AssistantMessageEvent): void => stream.push(event);
   push({ type: "start", partial });
 
-  let servedBy: string = options.primaryModel;
   let fallbackReason: string | null = null;
   try {
-    const attempt = (model: string): Promise<Awaited<ReturnType<OpenRouterClient["completeWithTools"]>>> => {
-      const call: ToolChatCall = {
-        model,
-        messages: toWireMessages(context, options.cacheBreakpoint(model)),
-        tools: toWireTools(context),
-        signal,
-        timeoutMs: Math.max(1, options.remainingMs()),
-        maxTokens: options.maxTokens,
-      };
-      return options.client.completeWithTools(call);
-    };
-    let reply;
-    try {
-      reply = await attempt(options.primaryModel);
-    } catch (error) {
-      if (!isFallbackEligible(error) || signal.aborted || options.fallbackModel === null) throw error;
-      fallbackReason = `${options.primaryModel}: ${error.kind}`;
-      servedBy = options.fallbackModel;
-      reply = await attempt(options.fallbackModel);
-    }
-    servedBy = reply.servedBy;
-
-    if (reply.content !== null) {
-      const index = partial.content.length;
-      const text: TextContent = { type: "text", text: "" };
-      partial.content.push(text);
-      push({ type: "text_start", contentIndex: index, partial });
-      text.text = reply.content;
-      push({ type: "text_delta", contentIndex: index, delta: reply.content, partial });
-      push({ type: "text_end", contentIndex: index, content: reply.content, partial });
-    }
-    for (const call of reply.toolCalls) {
-      const index = partial.content.length;
-      const args = parseArguments(call.arguments);
-      const toolCall: ToolCall = { type: "toolCall", id: call.id, name: call.name, arguments: args };
-      partial.content.push(toolCall);
-      push({ type: "toolcall_start", contentIndex: index, partial });
-      push({ type: "toolcall_delta", contentIndex: index, delta: call.arguments, partial });
-      push({ type: "toolcall_end", contentIndex: index, toolCall, partial });
-    }
-
-    partial.usage = {
-      input: reply.promptTokens ?? 0,
-      output: reply.completionTokens ?? 0,
-      cacheRead: reply.cacheReadTokens ?? 0,
-      cacheWrite: reply.cacheWriteTokens ?? 0,
-      totalTokens: (reply.promptTokens ?? 0) + (reply.completionTokens ?? 0),
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: reply.costUsd ?? 0 },
-    };
-    partial.model = servedBy;
+    const called = await callPlannerWithFallback(options, context, signal);
+    fallbackReason = called.fallbackReason;
+    if (!called.ok) throw called.error;
+    const { reply } = called;
+    emitReplyEvents(partial, reply, push);
+    partial.usage = toPiUsage(reply);
+    partial.model = reply.servedBy;
     partial.stopReason = reply.toolCalls.length > 0 ? "toolUse" : reply.finishReason === "length" ? "length" : "stop";
-    options.onCall(callEvent(options, requestedModel, servedBy, fallbackReason, reply));
+    options.onCall(callEvent(options, requestedModel, reply.servedBy, fallbackReason, reply));
     push({
       type: "done",
       reason: partial.stopReason === "length" ? "length" : partial.stopReason === "toolUse" ? "toolUse" : "stop",
@@ -171,6 +131,74 @@ async function drive(
     options.onCall(failureEvent(options, requestedModel, fallbackReason, kind));
     push({ type: "error", reason: aborted ? "aborted" : "error", error: failure });
   }
+}
+
+async function callPlannerWithFallback(
+  options: OpenRouterStreamOptions,
+  context: TranscriptContext,
+  signal: AbortSignal,
+): Promise<PlannerCallOutcome> {
+  const attempt = (model: string): Promise<ToolChatReply> => {
+    const call: ToolChatCall = {
+      model,
+      messages: toWireMessages(context, options.cacheBreakpoint(model)),
+      tools: toWireTools(context),
+      signal,
+      timeoutMs: Math.max(1, options.remainingMs()),
+      maxTokens: options.maxTokens,
+    };
+    return options.client.completeWithTools(call);
+  };
+  try {
+    return { ok: true, reply: await attempt(options.primaryModel), fallbackReason: null };
+  } catch (error) {
+    if (!isFallbackEligible(error) || signal.aborted || options.fallbackModel === null) {
+      return { ok: false, error, fallbackReason: null };
+    }
+    const fallbackReason = `${options.primaryModel}: ${error.kind}`;
+    try {
+      return { ok: true, reply: await attempt(options.fallbackModel), fallbackReason };
+    } catch (fallbackError) {
+      return { ok: false, error: fallbackError, fallbackReason };
+    }
+  }
+}
+
+function emitReplyEvents(
+  partial: AssistantMessage,
+  reply: ToolChatReply,
+  push: (event: AssistantMessageEvent) => void,
+): void {
+  if (reply.content !== null) {
+    const index = partial.content.length;
+    const text: TextContent = { type: "text", text: "" };
+    partial.content.push(text);
+    push({ type: "text_start", contentIndex: index, partial });
+    text.text = reply.content;
+    push({ type: "text_delta", contentIndex: index, delta: reply.content, partial });
+    push({ type: "text_end", contentIndex: index, content: reply.content, partial });
+  }
+  for (const call of reply.toolCalls) {
+    const index = partial.content.length;
+    const toolCall: ToolCall = { type: "toolCall", id: call.id, name: call.name, arguments: parseArguments(call.arguments) };
+    partial.content.push(toolCall);
+    push({ type: "toolcall_start", contentIndex: index, partial });
+    push({ type: "toolcall_delta", contentIndex: index, delta: call.arguments, partial });
+    push({ type: "toolcall_end", contentIndex: index, toolCall, partial });
+  }
+}
+
+function toPiUsage(reply: ToolChatReply): AssistantMessage["usage"] {
+  const input = reply.promptTokens ?? 0;
+  const output = reply.completionTokens ?? 0;
+  return {
+    input,
+    output,
+    cacheRead: reply.cacheReadTokens ?? 0,
+    cacheWrite: reply.cacheWriteTokens ?? 0,
+    totalTokens: input + output,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: reply.costUsd ?? 0 },
+  };
 }
 
 function parseArguments(raw: string): ToolCall["arguments"] {

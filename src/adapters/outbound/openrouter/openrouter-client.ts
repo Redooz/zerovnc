@@ -207,6 +207,28 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function readServedBy(record: Record<string, unknown>, requestedModel: string): string {
+  return typeof record.model === "string" && record.model !== "" ? record.model : requestedModel;
+}
+
+function parseUsage(record: Record<string, unknown>): {
+  readonly promptTokens: number | null;
+  readonly completionTokens: number | null;
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
+  readonly costUsd: number | null;
+} {
+  const usage = (record.usage ?? {}) as Record<string, unknown>;
+  const details = (usage.prompt_tokens_details ?? {}) as Record<string, unknown>;
+  return {
+    promptTokens: numberOrNull(usage.prompt_tokens),
+    completionTokens: numberOrNull(usage.completion_tokens),
+    cacheReadTokens: numberOrNull(details.cached_tokens),
+    cacheWriteTokens: numberOrNull(details.cache_write_tokens),
+    costUsd: numberOrNull(usage.cost),
+  };
+}
+
 function parseChatBody(body: unknown, requestedModel: string, latencyMs: number): ChatReply {
   const record = asRecord(body, "provider body");
   const choices = record.choices;
@@ -216,18 +238,11 @@ function parseChatBody(body: unknown, requestedModel: string, latencyMs: number)
   if (typeof content !== "string" || content.trim() === "") {
     throw new ModelCallError("malformed", "provider returned no text content");
   }
-  const usage = (record.usage ?? {}) as Record<string, unknown>;
-  const details = (usage.prompt_tokens_details ?? {}) as Record<string, unknown>;
-  const servedBy = typeof record.model === "string" && record.model !== "" ? record.model : requestedModel;
   return {
     content,
     finishReason: typeof first?.finish_reason === "string" ? first.finish_reason : null,
-    servedBy,
-    promptTokens: numberOrNull(usage.prompt_tokens),
-    completionTokens: numberOrNull(usage.completion_tokens),
-    cacheReadTokens: numberOrNull(details.cached_tokens),
-    cacheWriteTokens: numberOrNull(details.cache_write_tokens),
-    costUsd: numberOrNull(usage.cost),
+    servedBy: readServedBy(record, requestedModel),
+    ...parseUsage(record),
     latencyMs,
   };
 }
@@ -253,23 +268,27 @@ function parseToolChatBody(body: unknown, requestedModel: string, latencyMs: num
   const finishReason = typeof first?.finish_reason === "string" ? first.finish_reason : null;
   if (content === null && toolCalls.length === 0) {
     if (finishReason === "length") {
-      return { content: "", toolCalls: [], finishReason, servedBy: typeof record.model === "string" && record.model !== "" ? record.model : requestedModel, promptTokens: null, completionTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null, latencyMs };
+      return {
+        content: "",
+        toolCalls: [],
+        finishReason,
+        servedBy: readServedBy(record, requestedModel),
+        promptTokens: null,
+        completionTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        costUsd: null,
+        latencyMs,
+      };
     }
     throw new ModelCallError("malformed", "provider returned neither text nor tool calls");
   }
-  const usage = (record.usage ?? {}) as Record<string, unknown>;
-  const details = (usage.prompt_tokens_details ?? {}) as Record<string, unknown>;
-  const servedBy = typeof record.model === "string" && record.model !== "" ? record.model : requestedModel;
   return {
     content,
     toolCalls,
     finishReason,
-    servedBy,
-    promptTokens: numberOrNull(usage.prompt_tokens),
-    completionTokens: numberOrNull(usage.completion_tokens),
-    cacheReadTokens: numberOrNull(details.cached_tokens),
-    cacheWriteTokens: numberOrNull(details.cache_write_tokens),
-    costUsd: numberOrNull(usage.cost),
+    servedBy: readServedBy(record, requestedModel),
+    ...parseUsage(record),
     latencyMs,
   };
 }
@@ -278,10 +297,9 @@ function parseDecisionsBody(body: unknown, requestedModel: string, latencyMs: nu
   const record = asRecord(body, "decisions body");
   const answers = asRecord(record.answers, "decisions answers");
   const usage = (record.usage ?? {}) as Record<string, unknown>;
-  const servedBy = typeof record.model === "string" && record.model !== "" ? record.model : requestedModel;
   return {
     answers,
-    servedBy,
+    servedBy: readServedBy(record, requestedModel),
     promptTokens: numberOrNull(usage.input_tokens),
     completionTokens: numberOrNull(usage.output_tokens),
     costUsd: numberOrNull(usage.cost),
