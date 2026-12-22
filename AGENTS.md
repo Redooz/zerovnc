@@ -2,14 +2,15 @@
 
 ## Verify
 
-- `bun run typecheck && bun test` — the only checks that exist (no lint/format script). Tests are deterministic and make zero network calls; do not add tests that hit OpenRouter.
-- ESM + Bun everywhere. Strict tsconfig: imports need `.ts` extensions (`allowImportingTsExtensions`), `noUncheckedIndexedAccess` and `verbatimModuleSyntax` are on. Bun pinned at 1.5.0 (matches `bun.lock` and the Docker image).
+- `bun run typecheck && bun run lint --quiet && bun test` — fast offline checks. Tests are deterministic and make zero network calls; do not add tests that hit OpenRouter.
+- `bun run test:mutation` (or `bun run test:mutation:incremental` during development; target specific files via `--mutate <glob>`) — Stryker mutation testing gate (`thresholds.break = 80`). Do not lower the 80% gate or disable standard mutators.
+- ESM + Bun everywhere. Strict tsconfig: imports need `.ts` extensions (`allowImportingTsExtensions`), `noUncheckedIndexedAccess` and `verbatimModuleSyntax` are on. Bun pinned at 1.5.0 (matches `.mise.toml`, `bun.lock`, and the Docker image); `typescript@6.0.3` is pinned for Stryker.
 
 ## Architecture: hexagonal, enforced
 
 - Dependency direction: `src/domain` → `src/application` → `src/adapters` → `src/bootstrap`. Domain and application must not import adapter types. New outbound capability = port in `src/application/ports`, adapter under `src/adapters/outbound/`, wiring in `src/bootstrap/main.ts` (the composition root and HTTP server).
 - Entry points: server = `src/bootstrap/main.ts`; CLI scripts live in `src/bootstrap/` and `evals/`, exposed via package.json scripts (`timeline`, `diagnose`, `bench:*`).
-- Only the agent loop sets task status `terminada`/`fallida` — always from verification evidence, never from a model's claim of success. Cross-cutting changes to this invariant need care: tools dispose, the loop decides.
+- Only the agent loop sets task status `done`/`failed` (from `in_progress`) — always from verification evidence, never from a model's claim of success. Cross-cutting changes to this invariant need care: tools dispose, the loop decides.
 
 ## Model calls and prompts
 

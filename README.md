@@ -36,7 +36,7 @@ Real runs, one screenshot per agent step:
 
 - Decision benchmark: 95–100% accuracy across labelled grounding cases, 0 wrong groundings; disabled-control recall 3/3 with 0 false flags.
 - Perception v5 halved screen-reading latency (p50 10.3 s → 6.7 s), so the full observe → plan → act → verify cycle fits inside the 5-minute task budget.
-- ~400 offline tests; deterministic, no paid calls.
+- ~490 offline tests (~3.6 s); deterministic, no paid calls, gated at >= 80% mutation score via Stryker.
 
 ## Repo layout
 
@@ -55,7 +55,10 @@ compose.yaml    one-command deployment
 
 ```bash
 bun install
-bun test && bun run typecheck
+bun run typecheck && bun run lint --quiet && bun test
+bun run test:mutation              # full gate (break threshold: 80%)
+bun run test:mutation:incremental  # fast warm-cache reruns
+bun run test:mutation -- --mutate src/domain/**/*.ts
 
 cp .env.example .env   # fill in tokens and model IDs
 docker compose up --build
