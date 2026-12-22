@@ -78,7 +78,7 @@ class LoggingTaskRepository implements TaskRepository {
     private readonly log: string[],
   ) {}
   async save(task: Task): Promise<void> {
-    if (task.status !== "en_curso") this.log.push(`save:${task.status}`);
+    if (task.status !== "in_progress") this.log.push(`save:${task.status}`);
     await this.inner.save(task);
   }
   findById(id: string) {
@@ -159,10 +159,10 @@ describe("task execution with desktop ownership", () => {
     const task = await newTask(h, "wss://desk-a");
     await h.execute.execute({ taskId: task.id, desktop: task.desktop, signal: new AbortController().signal });
 
-    expect(h.desks.log).toEqual(["connect:wss://desk-a", "capture:wss://desk-a", "close:wss://desk-a", "save:fallida"]);
+    expect(h.desks.log).toEqual(["connect:wss://desk-a", "capture:wss://desk-a", "close:wss://desk-a", "save:failed"]);
     const stored = await statusOf(h, task.id);
-    expect(stored?.status).toBe("fallida");
-    expect(stored?.summary).toBe("La tarea no se pudo completar: prueba");
+    expect(stored?.status).toBe("failed");
+    expect(stored?.summary).toBe("The task could not be completed: prueba");
   });
 
   test("a queued task expires at its deadline without connecting to the desktop", async () => {
@@ -203,7 +203,7 @@ describe("task execution with desktop ownership", () => {
     await h.execute.execute({ taskId: task.id, desktop: task.desktop, signal: new AbortController().signal });
 
     const stored = await statusOf(h, task.id);
-    expect(stored?.status).toBe("fallida");
+    expect(stored?.status).toBe("failed");
     expect(stored?.summary).toContain("connection_failed");
     expect(stored?.summary).not.toContain(SECRET);
     expect(h.desks.log.some((entry) => entry.startsWith("pointer") || entry.startsWith("key"))).toBe(false);
@@ -216,7 +216,7 @@ describe("task execution with desktop ownership", () => {
 
     expect((await statusOf(h, task.id))?.summary).toBe(DEADLINE_SUMMARY);
     const closeIndex = h.desks.log.indexOf("close:wss://hang-desk");
-    const saveIndex = h.desks.log.indexOf("save:fallida");
+    const saveIndex = h.desks.log.indexOf("save:failed");
     expect(closeIndex).toBeGreaterThanOrEqual(0);
     expect(closeIndex).toBeLessThan(saveIndex);
   });

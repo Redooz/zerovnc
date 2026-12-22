@@ -112,19 +112,19 @@ describe("agent loop through the HTTP API", () => {
       new Request(`${BASE}/tasks`, {
         method: "POST",
         headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
-        body: JSON.stringify({ tarea: "Registra a Ana Torres.", escritorio: { url: "wss://desk.example/websockify", password: "pw-secreto-123" } }),
+        body: JSON.stringify({ instruction: "Register Ana Torres.", desktop: { url: "wss://desk.example/websockify", password: "pw-secreto-123" } }),
       }),
     );
     expect(submitted.status).toBe(202);
     const { task_id } = (await submitted.json()) as { task_id: string };
 
-    let final = { estado: "en_curso", resumen: "" };
-    for (let i = 0; i < 400 && final.estado === "en_curso"; i++) {
+    let final = { status: "in_progress", summary: "" };
+    for (let i = 0; i < 400 && final.status === "in_progress"; i++) {
       final = (await (await app.fetch(new Request(`${BASE}/tasks/${task_id}`, { headers: { authorization: `Bearer ${TOKEN}` } }))).json()) as typeof final;
       await Bun.sleep(5);
     }
-    expect(final.estado).toBe("terminada");
-    expect(final.resumen).toBe("Cliente registrado. Ninguna respuesta solicitada.");
+    expect(final.status).toBe("done");
+    expect(final.summary).toBe("Cliente registrado. Ninguna respuesta solicitada.");
     expect(requests[0]!.tools.map((t) => t.function.name)).toEqual(expect.arrayContaining(["observe_screen", "click_control", "verify_result"]));
   });
 });

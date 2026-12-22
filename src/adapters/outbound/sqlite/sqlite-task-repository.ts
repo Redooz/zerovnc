@@ -46,7 +46,7 @@ export class SqliteTaskRepository implements TaskRepository {
 
   async findInProgress(): Promise<readonly Task[]> {
     return this.db
-      .query<TaskRow, []>("SELECT * FROM tasks WHERE status = 'en_curso' ORDER BY created_at")
+      .query<TaskRow, []>("SELECT * FROM tasks WHERE status = 'in_progress' ORDER BY created_at")
       .all()
       .map(rowToTask);
   }

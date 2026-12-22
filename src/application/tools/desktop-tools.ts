@@ -83,7 +83,7 @@ function remainingMs(deps: DesktopToolDeps): number {
 
 function isFresh(deps: DesktopToolDeps): boolean {
   const observation = deps.state.observation;
-  const latest = deps.executor.latestObservation;
+  const latest = deps.executor.latestScreenshot;
   return observation !== null && latest !== null && latest.observationId === observation.id;
 }
 
@@ -264,7 +264,7 @@ function waitForScreenTool(deps: DesktopToolDeps) {
       const budget = remainingMs(deps) - OBSERVATION_RESERVE_MS;
       if (budget < WAIT_MIN_MS) return deadlineRefusal();
       const ms = Math.min(input.ms, budget);
-      await deps.executor.run([{ kind: "wait", ms, observationId: deps.executor.latestObservation?.observationId ?? "" }]);
+      await deps.executor.run([{ kind: "wait", ms, observationId: deps.executor.latestScreenshot?.observationId ?? "" }]);
       const observed = await observeNow(deps);
       return observed.status === "ok" ? { ...observed, message: `waited ${ms} ms; ${observed.message}` } : observed;
     },

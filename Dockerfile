@@ -18,6 +18,6 @@ RUN mkdir -p /app/data /app/artifacts && chown -R bun:bun /app/data /app/artifac
 USER bun
 VOLUME ["/app/data", "/app/artifacts"]
 EXPOSE 8080
-# SIGTERM cancels running tasks, marks them fallida, and closes the database.
+# SIGTERM cancels running tasks, marks them failed, and closes the database.
 STOPSIGNAL SIGTERM
 CMD ["bun", "run", "src/bootstrap/main.ts"]

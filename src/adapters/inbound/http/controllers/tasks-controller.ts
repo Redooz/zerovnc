@@ -1,11 +1,18 @@
 import { z } from "zod";
-import { TaskSubmissionSchema } from "../../../../domain/tasks/contracts.ts";
-import { GetTaskHandler, SubmitTaskHandler } from "../../../../application/handlers/task-handlers.ts";
+import { DesktopAccessSchema } from "../../../../domain/tasks/contracts.ts";
+import type { TaskRepository } from "../../../../application/ports/task-repository.ts";
+import { TaskNotFoundError } from "../../../../application/usecases/errors.ts";
+import type { SubmitTask } from "../../../../application/usecases/submit-task.ts";
 import { errorJson, json } from "../http-responses.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
-export async function createTaskController(request: Request, handler: SubmitTaskHandler): Promise<Response> {
+export const CreateTaskBodySchema = z.object({
+  instruction: z.string().trim().min(1).max(4_000),
+  desktop: DesktopAccessSchema,
+});
+
+export async function createTaskController(request: Request, submitTask: SubmitTask): Promise<Response> {
   const raw = await readBodyLimited(request);
   if (raw === null) return errorJson(413, "request body too large");
 
@@ -16,25 +23,28 @@ export async function createTaskController(request: Request, handler: SubmitTask
     return errorJson(400, "body must be valid JSON");
   }
 
-  const parsed = TaskSubmissionSchema.safeParse(parsedJson);
+  const parsed = CreateTaskBodySchema.safeParse(parsedJson);
   if (!parsed.success) {
     return errorJson(400, `invalid request: ${invalidFields(parsed.error)}`);
   }
 
   try {
-    const accepted = await handler.handle({
-      tarea: parsed.data.tarea,
-      escritorio: parsed.data.escritorio,
+    const taskId = await submitTask.execute({
+      instruction: parsed.data.instruction,
+      desktop: parsed.data.desktop,
     });
-    return json({ task_id: accepted.taskId }, 202);
+    return json({ task_id: taskId }, 202);
   } catch {
     return errorJson(503, "agent is not accepting tasks");
   }
 }
 
-export async function getTaskController(taskId: string, handler: GetTaskHandler): Promise<Response> {
-  const report = await handler.handle(taskId);
-  return json({ estado: report.estado, resumen: report.resumen });
+export async function getTaskController(taskId: string, tasks: TaskRepository): Promise<Response> {
+  const task = await tasks.findById(taskId);
+  if (task === null) {
+    throw new TaskNotFoundError(taskId);
+  }
+  return json({ status: task.status, summary: task.summary });
 }
 
 async function readBodyLimited(request: Request): Promise<string | null> {

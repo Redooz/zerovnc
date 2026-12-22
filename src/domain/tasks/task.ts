@@ -1,7 +1,7 @@
-export const TASK_STATUSES = ["en_curso", "terminada", "fallida"] as const;
+export const TASK_STATUSES = ["in_progress", "done", "failed"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
-export const TERMINAL_STATUSES = ["terminada", "fallida"] as const;
+export const TERMINAL_STATUSES = ["done", "failed"] as const;
 export type TerminalStatus = (typeof TERMINAL_STATUSES)[number];
 
 export type TaskId = string;
@@ -36,7 +36,7 @@ export class InvalidTaskTransitionError extends TaskDomainError {
 }
 
 export function isTerminal(status: TaskStatus): status is TerminalStatus {
-  return status === "terminada" || status === "fallida";
+  return status === "done" || status === "failed";
 }
 
 export function isTerminalStatus(value: string): value is TerminalStatus {
@@ -64,7 +64,7 @@ export function createTask(input: NewTaskInput): Task {
   return {
     id: input.id,
     instruction,
-    status: "en_curso",
+    status: "in_progress",
     summary: "",
     createdAt: input.now,
     updatedAt: input.now,

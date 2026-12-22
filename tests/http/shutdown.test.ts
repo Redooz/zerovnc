@@ -73,22 +73,22 @@ function call(app: App, path: string, init: RequestInit = {}): Promise<Response>
   return app.fetch(new Request(BASE + path, { ...init, headers }));
 }
 
-async function submit(app: App, tarea: string): Promise<string> {
+async function submit(app: App, instruction: string): Promise<string> {
   const response = await call(app, "/tasks", {
     method: "POST",
-    body: JSON.stringify({ tarea, escritorio: DESKTOP }),
+    body: JSON.stringify({ instruction, desktop: DESKTOP }),
     headers: { "content-type": "application/json" },
   });
   expect(response.status).toBe(202);
   return ((await response.json()) as { task_id: string }).task_id;
 }
 
-function storedStatus(id: string): { estado: string; resumen: string } {
+function storedStatus(id: string): { status: string; summary: string } {
   const db = openDatabase(DB_PATH);
   try {
     const row = db.query<{ status: string; summary: string }, [string]>("SELECT status, summary FROM tasks WHERE id = ?").get(id);
     if (!row) throw new Error(`task ${id} not stored`);
-    return { estado: row.status, resumen: row.summary };
+    return { status: row.status, summary: row.summary };
   } finally {
     db.close();
   }
@@ -124,8 +124,8 @@ describe("shutdown with active and queued tasks", () => {
 
     const a = storedStatus(holder);
     const b = storedStatus(queued);
-    expect(a).toEqual({ estado: "fallida", resumen: CANCELLED_SUMMARY });
-    expect(b).toEqual({ estado: "fallida", resumen: CANCELLED_SUMMARY });
+    expect(a).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
+    expect(b).toEqual({ status: "failed", summary: CANCELLED_SUMMARY });
     expect(sessions[0]!.closed).toBe(true);
     expect(sessions[0]!.inputsAfterClose).toBe(0);
     expect(elapsed).toBeLessThan(SHUTDOWN_GRACE_MS + TRACE_FLUSH_MS + 1_000);

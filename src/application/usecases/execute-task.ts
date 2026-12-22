@@ -21,11 +21,10 @@ import type { ModelCallEvent } from "../ports/model-call-observer.ts";
 import type { TaskRepository } from "../ports/task-repository.ts";
 import { TraceRecorder } from "../trace/trace-recorder.ts";
 
-export const NOT_IMPLEMENTED_SUMMARY = "Ejecución no implementada todavía: solo se observó el escritorio (fase 2).";
-export const CANCELLED_SUMMARY = "Tarea interrumpida: el servicio se está cerrando.";
-export const INTERNAL_ERROR_SUMMARY = "Error interno durante la ejecución; la tarea no se completó.";
+export const CANCELLED_SUMMARY = "Task interrupted: the service is shutting down.";
+export const INTERNAL_ERROR_SUMMARY = "Internal error during execution; the task was not completed.";
 export const EXPIRED_QUEUE_SUMMARY =
-  "La tarea venció esperando el escritorio; no se envió ninguna acción al escritorio.";
+  "The task expired while waiting for the desktop; no actions were sent to the desktop.";
 export { DEADLINE_SUMMARY } from "../agent/agent-loop.ts";
 
 export const MAX_NOTES_PER_TASK = 5;
@@ -109,10 +108,10 @@ export class ExecuteTask {
         if (error.reason === "expired") {
           this.trace(task.id, "desktop_expired", {});
           this.trace(task.id, "deadline_reached", { while: "queued" });
-          return { status: "fallida", summary: EXPIRED_QUEUE_SUMMARY };
+          return { status: "failed", summary: EXPIRED_QUEUE_SUMMARY };
         }
         this.trace(task.id, "cancelled", { while: "queued" });
-        return { status: "fallida", summary: CANCELLED_SUMMARY };
+        return { status: "failed", summary: CANCELLED_SUMMARY };
       }
       throw error;
     }
@@ -172,20 +171,20 @@ export class ExecuteTask {
         notes,
       });
       if (outcome.kind === "stopped") {
-        return { status: "fallida", summary: this.summaryAfterAbort(task.id, lease.signal) };
+        return { status: "failed", summary: this.summaryAfterAbort(task.id, lease.signal) };
       }
       const note =
-        outcome.status === "terminada" && toolDeps.state.startScreenKey !== null && toolDeps.state.actedSubjects.length > 0
+        outcome.status === "done" && toolDeps.state.startScreenKey !== null && toolDeps.state.actedSubjects.length > 0
           ? { steps: [...toolDeps.state.actedSubjects], screenKey: toolDeps.state.startScreenKey }
           : undefined;
       return { status: outcome.status, summary: outcome.summary, note };
     } catch (error) {
-      if (lease.signal.aborted) return { status: "fallida", summary: this.summaryAfterAbort(task.id, lease.signal) };
+      if (lease.signal.aborted) return { status: "failed", summary: this.summaryAfterAbort(task.id, lease.signal) };
       if (error instanceof DesktopError) {
         this.trace(task.id, "error", { reason: error.kind });
         return {
-          status: "fallida",
-          summary: `El escritorio no respondió correctamente (${error.kind}); no se realizaron acciones.`,
+          status: "failed",
+          summary: `The desktop did not respond properly (${error.kind}); no actions were taken.`,
         };
       }
       throw error;
@@ -279,7 +278,7 @@ export class ExecuteTask {
     try {
       const task = await this.deps.repository.findById(taskId);
       if (task !== null && !isTerminal(task.status)) {
-        await this.deps.repository.save(finishTask(task, "fallida", INTERNAL_ERROR_SUMMARY, this.deps.clock.now()));
+        await this.deps.repository.save(finishTask(task, "failed", INTERNAL_ERROR_SUMMARY, this.deps.clock.now()));
       }
     } catch {
     }

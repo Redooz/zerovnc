@@ -14,14 +14,14 @@ export const MAX_PLANNER_FAILURES = 2;
 export const MAX_OBSERVE_FAILURES = 3;
 export const MAX_IDLE_CYCLES = 2;
 
-export const OBSERVE_FAILED_SUMMARY = "No fue posible leer la pantalla del escritorio; la tarea no se completó.";
-export const PLANNER_FAILED_SUMMARY = "El planificador no respondió correctamente; la tarea no se completó.";
-export const DEADLINE_SUMMARY = "La tarea alcanzó su límite de tiempo; se detuvo la interacción con el escritorio.";
-export const NO_PLAN_SUMMARY = "El planificador terminó sin registrar un plan verificable; la tarea no se completó.";
-export const MAX_CYCLES_SUMMARY = "La tarea no se completó dentro del número de pasos permitido; no se confirmó el resultado.";
+export const OBSERVE_FAILED_SUMMARY = "Could not read the desktop screen; the task was not completed.";
+export const PLANNER_FAILED_SUMMARY = "The planner did not respond properly; the task was not completed.";
+export const DEADLINE_SUMMARY = "The task reached its time limit; desktop interaction was stopped.";
+export const NO_PLAN_SUMMARY = "The planner finished without recording a verifiable plan; the task was not completed.";
+export const MAX_CYCLES_SUMMARY = "The task did not finish within the allowed number of steps; the result was not confirmed.";
 
 export type LoopOutcome =
-  | { readonly kind: "finished"; readonly status: "terminada" | "fallida"; readonly summary: string }
+  | { readonly kind: "finished"; readonly status: "done" | "failed"; readonly summary: string }
   | { readonly kind: "stopped" };
 
 export interface AgentLoopInput {
@@ -41,7 +41,7 @@ export interface AgentLoopInput {
 export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> {
   const { state } = input.toolDeps;
   const remaining = (): number => input.deadlineAt.getTime() - input.clock.now().getTime();
-  const finish = (status: "terminada" | "fallida", summary: string): LoopOutcome => ({
+  const finish = (status: "done" | "failed", summary: string): LoopOutcome => ({
     kind: "finished",
     status,
     summary: redactValue(summary.trim(), input.secrets),
@@ -50,7 +50,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
   input.trace("tool_set", { tools: DESKTOP_TOOLS_VERSION, tool_names: input.tools.descriptors().map((d) => d.name) });
   const stopAtDeadline = (): LoopOutcome => {
     input.trace("deadline_reached", { while: "active" });
-    return finish("fallida", DEADLINE_SUMMARY);
+    return finish("failed", DEADLINE_SUMMARY);
   };
   let transcript: TranscriptEntry[] = [{ kind: "user", text: input.instruction, pinned: true }];
   let observeFailures = 0;
@@ -67,7 +67,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
       input.trace("observation_attempt", { cycle, status: observed.status, message: observed.message });
       if (observed.status !== "ok") {
         observeFailures += 1;
-        if (observeFailures >= MAX_OBSERVE_FAILURES) return finish("fallida", OBSERVE_FAILED_SUMMARY);
+        if (observeFailures >= MAX_OBSERVE_FAILURES) return finish("failed", OBSERVE_FAILED_SUMMARY);
         continue;
       }
       observeFailures = 0;
@@ -106,16 +106,16 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
     if (input.signal.aborted || result.stop === "aborted") return { kind: "stopped" };
     if (result.stop === "error") {
       plannerFailures += 1;
-      if (plannerFailures >= MAX_PLANNER_FAILURES) return finish("fallida", PLANNER_FAILED_SUMMARY);
+      if (plannerFailures >= MAX_PLANNER_FAILURES) return finish("failed", PLANNER_FAILED_SUMMARY);
       continue;
     }
     plannerFailures = 0;
 
     if (state.blocker !== null) {
-      return finish("fallida", `La tarea no se pudo completar: ${state.blocker}`);
+      return finish("failed", `The task could not be completed: ${state.blocker}`);
     }
     if (state.verificationPassed()) {
-      return finish("terminada", result.text !== "" ? result.text : completionFallback(state));
+      return finish("done", result.text !== "" ? result.text : completionFallback(state));
     }
 
     if (result.stop === "end_of_turn" && state.plan !== null && !state.verificationCurrent()) {
@@ -129,29 +129,29 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<LoopOutcome> 
         results: state.verification?.results ?? [],
       });
       if (state.verificationPassed()) {
-        return finish("terminada", result.text !== "" ? result.text : completionFallback(state));
+        return finish("done", result.text !== "" ? result.text : completionFallback(state));
       }
     }
 
     idleCycles = result.stop === "end_of_turn" && result.toolCalls === 0 ? idleCycles + 1 : 0;
     if (idleCycles >= MAX_IDLE_CYCLES) {
       input.trace("stalled", { cycle, idle_cycles: idleCycles });
-      return finish("fallida", stalledSummary(state));
+      return finish("failed", stalledSummary(state));
     }
   }
-  return finish("fallida", MAX_CYCLES_SUMMARY);
+  return finish("failed", MAX_CYCLES_SUMMARY);
 }
 
 function stalledSummary(state: TaskRunState): string {
   if (state.plan === null) return NO_PLAN_SUMMARY;
   const open = state.unsupportedConditions().map((r) => `${r.condition} (${r.level})`);
-  const detail = open.length > 0 ? open.join("; ") : "no hubo una verificación completa";
-  return `No se pudo confirmar el resultado en pantalla; la tarea no se completó. Sin confirmar: ${detail}.`;
+  const detail = open.length > 0 ? open.join("; ") : "no complete verification ran";
+  return `Could not confirm the result on screen; the task was not completed. Unconfirmed: ${detail}.`;
 }
 
 function completionFallback(state: TaskRunState): string {
   const conditions = state.plan?.completionConditions ?? [];
-  return `Tarea completada. Condiciones verificadas: ${conditions.join("; ")}.`;
+  return `Task completed. Verified conditions: ${conditions.join("; ")}.`;
 }
 
 export function renderState(state: TaskRunState, remainingMs: number, notes?: readonly KnowledgeNote[]): string {

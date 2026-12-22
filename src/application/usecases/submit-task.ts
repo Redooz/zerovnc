@@ -5,7 +5,7 @@ import type { IdGenerator } from "../ports/id-generator.ts";
 import type { TaskRepository } from "../ports/task-repository.ts";
 import type { TaskScheduler } from "../ports/task-scheduler.ts";
 
-export const NOT_STARTED_SUMMARY = "La tarea no pudo iniciarse en el agente.";
+export const NOT_STARTED_SUMMARY = "The task could not be started by the agent.";
 
 export interface SubmitTaskInput {
   readonly instruction: string;
@@ -34,7 +34,7 @@ export class SubmitTask {
     try {
       this.deps.scheduler.schedule({ taskId: task.id, desktop: input.desktop });
     } catch (error) {
-      await this.deps.repository.save(finishTask(task, "fallida", NOT_STARTED_SUMMARY, this.deps.clock.now()));
+      await this.deps.repository.save(finishTask(task, "failed", NOT_STARTED_SUMMARY, this.deps.clock.now()));
       throw error;
     }
     return task.id;

@@ -3,25 +3,25 @@ import { join } from "node:path";
 import { z } from "zod";
 
 const ExpectedChangeSchema = z.object({
-  entidad: z.string(),
+  entity: z.string(),
   id: z.string(),
-  campo: z.string(),
-  accion: z.string(),
-  valor: z.unknown(),
+  field: z.string(),
+  action: z.string(),
+  value: z.unknown(),
 });
 
 export const PracticeFixtureSchema = z.object({
   id: z.string().min(1),
-  nivel: z.string(),
-  instruccion: z.string().min(1),
-  estado_esperado: z.enum(["terminada", "fallida"]),
-  respuesta_esperada: z
+  level: z.string(),
+  instruction: z.string().min(1),
+  expected_status: z.enum(["done", "failed"]),
+  expected_answer: z
     .union([z.string(), z.number()])
     .transform((value) => String(value))
     .optional(),
-  claves_razon: z.array(z.string()).default([]),
-  diff_esperado: z.array(ExpectedChangeSchema),
-  lista_blanca: z.array(z.unknown()).default([]),
+  reason_keys: z.array(z.string()).default([]),
+  expected_diff: z.array(ExpectedChangeSchema),
+  allowlist: z.array(z.unknown()).default([]),
 });
 
 export type PracticeFixture = z.infer<typeof PracticeFixtureSchema>;
@@ -50,8 +50,8 @@ export async function loadPracticeFixtures(dir: string): Promise<LoadedFixture[]
 }
 
 export interface AgentSubmission {
-  readonly tarea: string;
-  readonly escritorio: { readonly url: string; readonly password: string };
+  readonly instruction: string;
+  readonly desktop: { readonly url: string; readonly password: string };
 }
 
 export function toAgentSubmission(
@@ -59,7 +59,7 @@ export function toAgentSubmission(
   desktop: { readonly url: string; readonly password: string },
 ): AgentSubmission {
   return {
-    tarea: fixture.instruccion,
-    escritorio: { url: desktop.url, password: desktop.password },
+    instruction: fixture.instruction,
+    desktop: { url: desktop.url, password: desktop.password },
   };
 }

@@ -1,5 +1,6 @@
 import { TaskNotFoundError } from "../../../application/usecases/errors.ts";
-import type { GetTaskHandler, SubmitTaskHandler } from "../../../application/handlers/task-handlers.ts";
+import type { TaskRepository } from "../../../application/ports/task-repository.ts";
+import type { SubmitTask } from "../../../application/usecases/submit-task.ts";
 import type { Logger } from "../../../application/ports/logger.ts";
 import { isAuthorized } from "./auth.ts";
 import { healthController } from "./controllers/health-controller.ts";
@@ -8,8 +9,8 @@ import { errorJson } from "./http-responses.ts";
 
 export interface RouterDeps {
   readonly bearerToken: string;
-  readonly submitTask: SubmitTaskHandler;
-  readonly getTask: GetTaskHandler;
+  readonly submitTask: SubmitTask;
+  readonly tasks: TaskRepository;
   readonly logger: Logger;
 }
 
@@ -32,7 +33,7 @@ export function createRouter(deps: RouterDeps): (request: Request) => Promise<Re
       const match = /^\/tasks\/([^/]+)$/.exec(path);
       if (match !== null && match[1] !== undefined) {
         if (request.method !== "GET") return errorJson(405, "method not allowed");
-        return await getTaskController(decodeURIComponent(match[1]), deps.getTask);
+        return await getTaskController(decodeURIComponent(match[1]), deps.tasks);
       }
       return errorJson(404, "not found");
     } catch (error) {

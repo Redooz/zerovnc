@@ -1,5 +1,5 @@
 import { INSUFFICIENT_EVIDENCE, NONE_OPTION, type ChoiceQuestion } from "../../domain/decisions/decision.ts";
-import { type ControlKind, type NumberedBox, type Observation, type ObservedElement } from "../../domain/perception/observation.ts";
+import { type ElementKind, type NumberedBox, type Observation, type ObservedElement } from "../../domain/perception/observation.ts";
 import type { EvidenceItem } from "../ports/decision-model.ts";
 import { abstentionOptionLabel, candidateOptionLabel, describeInContext, duplicateOf, type QuestionTemplate } from "./grounding-service.ts";
 
@@ -25,7 +25,7 @@ export type NumberedResult =
 export function buildNumberedCandidates(
   observation: Observation,
   intent: string,
-  kinds: readonly ControlKind[],
+  kinds: readonly ElementKind[],
   what: "control" | "field",
   template: QuestionTemplate = "v1",
   abstention: "option" | "threshold" = "option",
