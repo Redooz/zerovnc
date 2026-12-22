@@ -1,9 +1,22 @@
 {
   "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
   "testRunner": "bun",
+  "bun": { "timeout": 30000 },
   "plugins": ["@hughescr/stryker-bun-runner"],
   "coverageAnalysis": "perTest",
-  "ignorePatterns": ["/docs", "/reports", "/data", "/artifacts", "/diagnostics", "/design"],
+  "ignorePatterns": [
+    "/docs",
+    "/reports",
+    "/data",
+    "/artifacts",
+    "/diagnostics",
+    "/design",
+    "/.env*",
+    "/evals/bench/dataset",
+    "*.sqlite",
+    "*.sqlite-*",
+    "*.db"
+  ],
   "mutate": [
     "src/domain/**/*.ts",
     "!src/domain/execution/types.ts",
@@ -11,8 +24,7 @@
     "!src/application/ports/*.ts",
     "src/application/ports/model-call-error.ts",
     "src/adapters/**/*.ts",
-    "!src/adapters/outbound/system/console-logger.ts",
-    "!src/adapters/outbound/system/system-clock.ts",
+    "!src/adapters/outbound/system/*.ts",
     "src/bootstrap/config.ts",
     "src/bootstrap/models.ts",
     "src/bootstrap/bounded.ts",

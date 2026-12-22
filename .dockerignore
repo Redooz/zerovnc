@@ -6,6 +6,8 @@ node_modules
 data
 artifacts
 reports
+diagnostics
+.stryker-tmp
 design
 tests
 evals
