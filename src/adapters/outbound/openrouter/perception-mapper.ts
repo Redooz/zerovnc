@@ -68,32 +68,48 @@ export function expandCompactElement(raw: unknown): unknown {
   };
 }
 
-function expandCompactRelation(raw: unknown): unknown {
-  return Array.isArray(raw) && raw.length === 3 ? { kind: raw[0], from: raw[1], to: raw[2] } : raw;
+export function mapPerceptionReply(text: string, screen: ScreenSize): PerceptionDraft {
+  const { elementsRaw, relationsRaw } = parseAndExpandEnvelope(text);
+  const { elements, rejectedElements, rejections } = validateAndRepairElements(elementsRaw, screen);
+  const relations = filterValidRelations(relationsRaw, elements);
+  return { elements, relations, rejectedElements, rejections };
 }
 
-export function mapPerceptionReply(text: string, screen: ScreenSize): PerceptionDraft {
+function parseAndExpandEnvelope(text: string): {
+  readonly elementsRaw: readonly unknown[];
+  readonly relationsRaw: readonly unknown[];
+} {
   const parsed = parseJson(text);
   const envelope = EnvelopeSchema.safeParse(parsed);
   if (!envelope.success) throw new ModelCallError("malformed", "perception reply has no elements list");
-  const elementsRaw = envelope.data.elements.map(expandCompactElement);
-  const relationsRaw = (envelope.data.relations ?? []).map(expandCompactRelation);
+  return {
+    elementsRaw: envelope.data.elements.map(expandCompactElement),
+    relationsRaw: (envelope.data.relations ?? []).map(expandCompactRelation),
+  };
+}
 
+function validateAndRepairElements(
+  elementsRaw: readonly unknown[],
+  screen: ScreenSize,
+): {
+  readonly elements: ObservedElement[];
+  readonly rejectedElements: number;
+  readonly rejections: string[];
+} {
   const idCounts = new Map<string, number>();
   for (const raw of elementsRaw) {
-    const id = typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "string"
-      ? (raw as { id: string }).id
-      : null;
+    const id = readId(raw);
     if (id !== null) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
   }
 
   const elements: ObservedElement[] = [];
   const rejections: string[] = [];
-  let rejected = 0;
+  let rejectedElements = 0;
   const reject = (who: string, why: string): void => {
-    rejected += 1;
+    rejectedElements += 1;
     if (rejections.length < MAX_REJECTION_NOTES) rejections.push(`${who}: ${why}`);
   };
+
   for (const raw of elementsRaw) {
     let result = ElementSchema.safeParse(raw);
     if (!result.success && result.error.issues.every((issue) => issue.path[0] === "value") && typeof raw === "object" && raw !== null) {
@@ -103,10 +119,9 @@ export function mapPerceptionReply(text: string, screen: ScreenSize): Perception
         if (rejections.length < MAX_REJECTION_NOTES) rejections.push(`${repaired.data.id}: value repaired to unknown (invalid value state)`);
       }
     }
-    const who = typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "string" ? (raw as { id: string }).id : "(no id)";
     if (!result.success) {
       const issue = result.error.issues[0];
-      reject(who, `schema ${issue?.path.join(".") ?? ""} ${issue?.message ?? ""}`.trim());
+      reject(readId(raw) ?? "(no id)", `schema ${issue?.path.join(".") ?? ""} ${issue?.message ?? ""}`.trim());
       continue;
     }
     const { disabled, ...rest } = result.data;
@@ -130,6 +145,13 @@ export function mapPerceptionReply(text: string, screen: ScreenSize): Perception
     elements.push(element);
   }
 
+  return { elements, rejectedElements, rejections };
+}
+
+function filterValidRelations(
+  relationsRaw: readonly unknown[],
+  elements: readonly ObservedElement[],
+): ElementRelation[] {
   const kept = new Set(elements.map((element) => element.id));
   const relations: ElementRelation[] = [];
   for (const raw of relationsRaw) {
@@ -138,8 +160,17 @@ export function mapPerceptionReply(text: string, screen: ScreenSize): Perception
       relations.push(result.data);
     }
   }
+  return relations;
+}
 
-  return { elements, relations, rejectedElements: rejected, rejections };
+function readId(raw: unknown): string | null {
+  return typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "string"
+    ? (raw as { id: string }).id
+    : null;
+}
+
+function expandCompactRelation(raw: unknown): unknown {
+  return Array.isArray(raw) && raw.length === 3 ? { kind: raw[0], from: raw[1], to: raw[2] } : raw;
 }
 
 function parseJson(text: string): unknown {

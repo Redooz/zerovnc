@@ -1,17 +1,13 @@
 import { abortError, DesktopError } from "../../../domain/desktop/errors.ts";
-import { vncAuthResponse } from "./rfb-des.ts";
-import { decodeHextile, ENCODING_HEXTILE } from "./rfb-hextile.ts";
 import { RfbFramebuffer } from "./rfb-framebuffer.ts";
+import { authenticateSecurity, MAX_REASON_BYTES, negotiateVersion, readServerInit, view } from "./rfb-handshake.ts";
+import { decodeHextile, ENCODING_HEXTILE } from "./rfb-hextile.ts";
 import type { RfbReader } from "./rfb-reader.ts";
 import type { ByteTransport } from "./rfb-transport.ts";
 
 const ENCODING_RAW = 0;
 const ENCODING_COPYRECT = 1;
 export const DEFAULT_ENCODINGS: readonly number[] = [ENCODING_RAW, ENCODING_COPYRECT];
-const SECURITY_NONE = 1;
-const SECURITY_VNC = 2;
-const CLIENT_SET_PIXEL_FORMAT = 0;
-const CLIENT_SET_ENCODINGS = 2;
 const CLIENT_UPDATE_REQUEST = 3;
 const CLIENT_KEY_EVENT = 4;
 const CLIENT_POINTER_EVENT = 5;
@@ -19,12 +15,6 @@ const SERVER_FRAMEBUFFER_UPDATE = 0;
 const SERVER_SET_COLOUR_MAP = 1;
 const SERVER_BELL = 2;
 const SERVER_CUT_TEXT = 3;
-const MAX_REASON_BYTES = 4096;
-
-const PIXEL_FORMAT = Uint8Array.of(32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0);
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 export interface EstablishOptions {
   readonly transport: ByteTransport;
@@ -55,45 +45,9 @@ export class RfbConnection {
   static async establish(options: EstablishOptions): Promise<RfbConnection> {
     const { transport, reader, password, signal } = options;
     const encodings = options.encodings ?? DEFAULT_ENCODINGS;
-
-    const version = decoder.decode(await reader.take(12, signal));
-    if (!version.startsWith("RFB ")) {
-      throw new DesktopError("protocol_error", "server did not send an RFB version");
-    }
-    transport.send(encoder.encode("RFB 003.008\n"));
-
-    const securityCount = (await reader.take(1, signal))[0]!;
-    if (securityCount === 0) {
-      throw new DesktopError("authentication_failed", await readReason(reader, signal));
-    }
-    const types = await reader.take(securityCount, signal);
-    if (types.includes(SECURITY_VNC)) {
-      transport.send(Uint8Array.of(SECURITY_VNC));
-      const challenge = await reader.take(16, signal);
-      transport.send(vncAuthResponse(password, challenge));
-    } else if (types.includes(SECURITY_NONE)) {
-      transport.send(Uint8Array.of(SECURITY_NONE));
-    } else {
-      throw new DesktopError("authentication_failed", "desktop offers no supported security type");
-    }
-
-    const result = view(await reader.take(4, signal)).getUint32(0);
-    if (result !== 0) {
-      throw new DesktopError("authentication_failed", await readReason(reader, signal));
-    }
-
-    transport.send(Uint8Array.of(1));
-    const init = await reader.take(24, signal);
-    const initView = view(init);
-    const framebuffer = new RfbFramebuffer(initView.getUint16(0), initView.getUint16(2));
-    const nameLength = initView.getUint32(20);
-    if (nameLength > MAX_REASON_BYTES) {
-      throw new DesktopError("protocol_error", "desktop name is too long");
-    }
-    await reader.take(nameLength, signal);
-
-    transport.send(setPixelFormatMessage());
-    transport.send(setEncodingsMessage(encodings));
+    await negotiateVersion(transport, reader, signal);
+    await authenticateSecurity(transport, reader, password, signal);
+    const framebuffer = await readServerInit(transport, reader, encodings, signal);
     return new RfbConnection(transport, reader, framebuffer);
   }
 
@@ -168,31 +122,40 @@ export class RfbConnection {
     const header = view(await this.reader.take(3, signal));
     const count = header.getUint16(1);
     for (let i = 0; i < count; i++) {
-      const rect = view(await this.reader.take(12, signal));
-      const x = rect.getUint16(0);
-      const y = rect.getUint16(2);
-      const w = rect.getUint16(4);
-      const h = rect.getUint16(6);
-      const encoding = rect.getInt32(8);
-      if (encoding === ENCODING_HEXTILE) {
-        this.framebuffer.assertRect(x, y, w, h);
-        await decodeHextile(this.reader, this.framebuffer, { x, y, w, h }, signal);
-      } else if (encoding === ENCODING_RAW) {
-        this.framebuffer.assertRect(x, y, w, h);
-        const data = await this.reader.take(w * h * 4, signal);
-        this.framebuffer.putRaw(x, y, w, h, data);
-      } else if (encoding === ENCODING_COPYRECT) {
-        this.framebuffer.assertRect(x, y, w, h);
-        const source = view(await this.reader.take(4, signal));
-        this.framebuffer.assertRect(source.getUint16(0), source.getUint16(2), w, h);
-        this.framebuffer.copy(x, y, w, h, source.getUint16(0), source.getUint16(2));
-      } else {
-        throw new DesktopError("protocol_error", `unsupported encoding ${encoding}`);
-      }
-      coverage.mark(x, y, w, h);
+      const rect = await decodeRectangle(this.reader, this.framebuffer, signal);
+      coverage.mark(rect.x, rect.y, rect.w, rect.h);
     }
     this.revision++;
   }
+}
+
+async function decodeRectangle(
+  reader: RfbReader,
+  framebuffer: RfbFramebuffer,
+  signal: AbortSignal,
+): Promise<{ readonly x: number; readonly y: number; readonly w: number; readonly h: number }> {
+  const rect = view(await reader.take(12, signal));
+  const x = rect.getUint16(0);
+  const y = rect.getUint16(2);
+  const w = rect.getUint16(4);
+  const h = rect.getUint16(6);
+  const encoding = rect.getInt32(8);
+  if (encoding === ENCODING_HEXTILE) {
+    framebuffer.assertRect(x, y, w, h);
+    await decodeHextile(reader, framebuffer, { x, y, w, h }, signal);
+  } else if (encoding === ENCODING_RAW) {
+    framebuffer.assertRect(x, y, w, h);
+    const data = await reader.take(w * h * 4, signal);
+    framebuffer.putRaw(x, y, w, h, data);
+  } else if (encoding === ENCODING_COPYRECT) {
+    framebuffer.assertRect(x, y, w, h);
+    const source = view(await reader.take(4, signal));
+    framebuffer.assertRect(source.getUint16(0), source.getUint16(2), w, h);
+    framebuffer.copy(x, y, w, h, source.getUint16(0), source.getUint16(2));
+  } else {
+    throw new DesktopError("protocol_error", `unsupported encoding ${encoding}`);
+  }
+  return { x, y, w, h };
 }
 
 class FrameCoverage {
@@ -221,32 +184,6 @@ class FrameCoverage {
       }
     }
   }
-}
-
-async function readReason(reader: RfbReader, signal: AbortSignal): Promise<string> {
-  const length = view(await reader.take(4, signal)).getUint32(0);
-  if (length > MAX_REASON_BYTES) return "server rejected the connection";
-  return decoder.decode(await reader.take(length, signal)) || "server rejected the connection";
-}
-
-function view(bytes: Uint8Array): DataView {
-  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-}
-
-function setPixelFormatMessage(): Uint8Array {
-  const message = new Uint8Array(20);
-  message[0] = CLIENT_SET_PIXEL_FORMAT;
-  message.set(PIXEL_FORMAT, 4);
-  return message;
-}
-
-function setEncodingsMessage(encodings: readonly number[]): Uint8Array {
-  const message = new Uint8Array(4 + 4 * encodings.length);
-  const v = view(message);
-  message[0] = CLIENT_SET_ENCODINGS;
-  v.setUint16(2, encodings.length);
-  encodings.forEach((encoding, index) => v.setInt32(4 + 4 * index, encoding));
-  return message;
 }
 
 function pointerEventMessage(buttons: number, x: number, y: number): Uint8Array {
