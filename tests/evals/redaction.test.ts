@@ -149,16 +149,52 @@ describe("redactValue", () => {
     expect(Object.prototype.hasOwnProperty.call(output, "__proto__")).toBe(true);
   });
 
-  test("redacts binary buffers and ArrayBuffers fail-closed", () => {
+  test("redacts binary buffers, ArrayBuffers, and SharedArrayBuffers fail-closed", () => {
     expect<unknown>(redactValue(Buffer.from("secret-val"), ["secret-val"])).toBe(REDACTED);
     expect<unknown>(redactValue(new Uint8Array([1, 2, 3]), ["secret-val"])).toBe(REDACTED);
     expect<unknown>(redactValue(new ArrayBuffer(4), ["secret-val"])).toBe(REDACTED);
+    expect<unknown>(redactValue(new SharedArrayBuffer(4), ["secret-val"])).toBe(REDACTED);
   });
 
   test("redacts URL to a string without percent-encoding the sentinel", () => {
     const url = new URL("https://user:secret-val@example.com/path?token=secret-val");
     const redacted = redactValue(url, ["secret-val"]);
     expect<unknown>(redacted).toBe("https://user:[REDACTED]@example.com/path?token=[REDACTED]");
+  });
+
+  test("redacts percent-encoded and form-encoded URL components", () => {
+    const url = new URL(
+      "https://u%40ser:p%40ss%3Aword%2F1@secret.example.com/sec%20ret/file?a=my+secret&b=a%2Bb&c=a%2Fb%3Dc#sec%20ret",
+    );
+    const redacted = redactValue(url, [
+      "u@ser",
+      "p@ss:word/1",
+      "secret.example.com",
+      "sec ret",
+      "my secret",
+      "a+b",
+      "a/b=c",
+    ]);
+    expect<unknown>(redacted).toBe(
+      "https://[REDACTED]:[REDACTED]@[REDACTED]/[REDACTED]/file?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]#[REDACTED]",
+    );
+
+    const userColon = new URL("https://usr%3A1:my%20secret@example.com/");
+    expect<unknown>(redactValue(userColon, ["usr:1", "my secret"])).toBe("https://[REDACTED]:[REDACTED]@example.com/");
+
+    const userOnly = new URL("https://u%40ser@example.com/");
+    expect<unknown>(redactValue(userOnly, ["u@ser"])).toBe("https://[REDACTED]@example.com/");
+
+    const passOnly = new URL("https://:my%20secret@example.com/");
+    expect<unknown>(redactValue(passOnly, ["my secret"])).toBe("https://:[REDACTED]@example.com/");
+
+    const malformed = new URL("https://example.com/bad%ZZpath/secret-val");
+    expect<unknown>(redactValue(malformed, ["secret-val"])).toBe("https://example.com/bad%ZZpath/[REDACTED]");
+  });
+
+  test("redacts non-hierarchical URLs with percent-encoding", () => {
+    const mailto = new URL("mailto:user%20secret@example.com");
+    expect<unknown>(redactValue(mailto, ["user secret"])).toBe("mailto:[REDACTED]@example.com");
   });
 
   test("redacts Map and Set keys, values, and cycles without mutating inputs", () => {
