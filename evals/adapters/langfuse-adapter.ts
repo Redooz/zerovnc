@@ -69,6 +69,12 @@ export class LangfuseAdapter implements EvalTelemetrySink, LabelSource {
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxPages = config.maxPages ?? DEFAULT_MAX_PAGES;
+    if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0) {
+      throw new Error("LangfuseAdapter timeoutMs must be a positive finite number");
+    }
+    if (!Number.isInteger(this.maxPages) || this.maxPages < 1) {
+      throw new Error("LangfuseAdapter maxPages must be a positive integer");
+    }
   }
 
   async recordTrial(bundle: EvalTelemetryBundle): Promise<void> {
@@ -88,11 +94,34 @@ export class LangfuseAdapter implements EvalTelemetrySink, LabelSource {
     } catch (error) {
       throw new Error(redactText(`Langfuse ingestion request failed: ${describeError(error)}`, this.allSecrets));
     }
+    await this.assertIngestionAccepted(response);
+  }
+
+  private async assertIngestionAccepted(response: Response): Promise<void> {
     if (!response.ok) {
       const detail = await this.readSafeBodySnippet(response);
       throw new Error(
         redactText(
           `Langfuse ingestion failed with status ${response.status}${detail.length > 0 ? `: ${detail}` : ""}`,
+          this.allSecrets,
+        ),
+      );
+    }
+    if (response.status !== 207) return;
+    const body = await this.readJsonResponse(
+      response,
+      "Langfuse ingestion 207 response returned invalid JSON",
+      "Langfuse ingestion 207 response read failed",
+    );
+    const errors =
+      typeof body === "object" && body !== null && "errors" in body && Array.isArray(body.errors)
+        ? body.errors
+        : [];
+    if (errors.length > 0) {
+      const snippet = redactText(JSON.stringify(errors), this.allSecrets).trim().slice(0, 200);
+      throw new Error(
+        redactText(
+          `Langfuse ingestion partially rejected ${errors.length} event(s): ${snippet}`,
           this.allSecrets,
         ),
       );
@@ -104,9 +133,10 @@ export class LangfuseAdapter implements EvalTelemetrySink, LabelSource {
     let page = 1;
     while (page <= this.maxPages) {
       const parsed = await this.fetchScoresPage(page, options);
-      collected.push(...parsed.data);
+      for (const item of parsed.data) collected.push(item);
       const reachedEnd =
-        parsed.totalPages !== undefined ? page >= parsed.totalPages : parsed.data.length < PAGE_LIMIT;
+        parsed.data.length === 0 ||
+        (parsed.totalPages !== undefined ? page >= parsed.totalPages : parsed.data.length < PAGE_LIMIT);
       if (reachedEnd) {
         return mapLangfuseScoresToSnapshot(collected, new Date().toISOString(), this.allSecrets);
       }
@@ -145,19 +175,33 @@ export class LangfuseAdapter implements EvalTelemetrySink, LabelSource {
         ),
       );
     }
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      throw new Error("Langfuse scores endpoint returned invalid JSON");
-    }
+    const body = await this.readJsonResponse(
+      response,
+      "Langfuse scores endpoint returned invalid JSON",
+      "Langfuse scores response read failed",
+    );
     return parseScoresPage(body);
+  }
+
+  private async readJsonResponse(
+    response: Response,
+    invalidJsonMessage: string,
+    failurePrefix: string,
+  ): Promise<unknown> {
+    try {
+      return await response.json();
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        throw new Error(invalidJsonMessage);
+      }
+      throw new Error(redactText(`${failurePrefix}: ${describeError(error)}`, this.allSecrets));
+    }
   }
 
   private async readSafeBodySnippet(response: Response): Promise<string> {
     try {
       const text = await response.text();
-      return redactText(text.slice(0, 200).trim(), this.allSecrets);
+      return redactText(text, this.allSecrets).trim().slice(0, 200);
     } catch {
       return "";
     }

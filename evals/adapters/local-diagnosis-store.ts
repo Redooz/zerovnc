@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import type { TaxonomyReport, TraceBundle } from "../diagnosis/types.ts";
+import { GULF_TAGS, type TaxonomyReport, type TraceBundle } from "../diagnosis/types.ts";
 import type { LabelSnapshot } from "../ports.ts";
 
 const NonEmptyString = z.string().trim().min(1);
@@ -14,7 +14,7 @@ const HumanLabelRecordSchema = z
     annotatorId: NonEmptyString,
     openCode: z.string().optional(),
     failureMode: z.string().optional(),
-    gulf: z.enum(["comprehension", "specification", "generalization"]).optional(),
+    gulf: z.enum(GULF_TAGS).optional(),
     label: z.union([z.string(), z.number(), z.boolean()]).optional(),
     createdAt: NonEmptyString.refine((value) => Number.isFinite(Date.parse(value)), {
       message: "createdAt must be a valid timestamp",

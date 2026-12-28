@@ -17,12 +17,17 @@ export function buildSaturationReport(
   const seenModes = new Set<string>();
   const curve: SaturationPoint[] = [];
   let consecutiveZeroNew = 0;
+  let codedTraceCount = 0;
 
   for (let i = 0; i < traces.length; i += 1) {
     const trace = traces[i] as SaturationTraceInput;
+    const isCoded = trace.modeIds.size > 0;
     const newModes = [...trace.modeIds].filter((id) => !seenModes.has(id)).sort();
     for (const id of newModes) seenModes.add(id);
-    consecutiveZeroNew = newModes.length === 0 ? consecutiveZeroNew + 1 : 0;
+    if (isCoded) {
+      codedTraceCount += 1;
+      consecutiveZeroNew = newModes.length === 0 ? consecutiveZeroNew + 1 : 0;
+    }
     curve.push({
       traceIndex: i + 1,
       traceId: trace.traceId,
@@ -44,6 +49,6 @@ export function buildSaturationReport(
     milestones,
     curve,
     consecutiveZeroNewAtEnd: consecutiveZeroNew,
-    saturated: uniqueTraceCount >= MINIMUM_SATURATION_TRACE_COUNT && consecutiveZeroNew >= tailTarget,
+    saturated: codedTraceCount >= MINIMUM_SATURATION_TRACE_COUNT && consecutiveZeroNew >= tailTarget,
   };
 }

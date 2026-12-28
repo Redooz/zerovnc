@@ -16,6 +16,7 @@ export {
   type CollectTraceBundleInput,
 } from "./trace-bundle.ts";
 export {
+  GULF_TAGS,
   VALID_GULF_TAGS,
   VALID_LEVER_TYPES,
   type AxisDelta,

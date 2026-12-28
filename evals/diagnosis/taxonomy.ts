@@ -1,11 +1,12 @@
 import type { HumanLabelRecord, LabelSnapshot } from "../ports.ts";
+import { defineOwnDataProperty } from "./object-utils.ts";
 import {
   buildSaturationReport,
   DEFAULT_SATURATION_MILESTONES,
   DEFAULT_SATURATION_TAIL_TARGET,
 } from "./saturation.ts";
+import { normalizeModeId, validateAndGroupTraces, type TraceBucket } from "./taxonomy-grouping.ts";
 import {
-  VALID_GULF_TAGS,
   type FailureModeExemplar,
   type FailureModeSummary,
   type GulfTag,
@@ -20,13 +21,6 @@ export interface BuildTaxonomyOptions {
   readonly milestones?: readonly number[];
   readonly saturationTailTarget?: number;
   readonly traceUrlForId?: (traceId: string) => string | undefined;
-}
-
-interface TraceBucket {
-  readonly traceId: string;
-  earliestMs: number;
-  readonly labels: HumanLabelRecord[];
-  readonly modeIds: Set<string>;
 }
 
 interface ModeAccumulator {
@@ -54,18 +48,6 @@ export function createEmptyTaxonomy(
   };
 }
 
-function normalizeModeId(name: string): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  if (slug.length === 0) {
-    throw new Error(`Invalid failure mode name "${name}"`);
-  }
-  return slug;
-}
-
 function validatePositiveInt(value: number, label: string): void {
   if (!Number.isInteger(value) || value < 1) {
     throw new Error(`${label} must be a positive integer, got ${value}`);
@@ -84,32 +66,6 @@ function validateOptions(options: BuildTaxonomyOptions | undefined): {
   const tailTarget = options?.saturationTailTarget ?? DEFAULT_SATURATION_TAIL_TARGET;
   validatePositiveInt(tailTarget, "saturationTailTarget");
   return { milestones: [...new Set(milestones)].sort((a, b) => a - b), tailTarget };
-}
-
-function validateAndGroupTraces(labels: readonly HumanLabelRecord[]): TraceBucket[] {
-  const buckets = new Map<string, TraceBucket>();
-  for (const label of labels) {
-    if (label.traceId.trim().length === 0) throw new Error("Label traceId must be non-empty");
-    if (label.annotatorId.trim().length === 0) throw new Error("Label annotatorId must be non-empty");
-    const createdMs = Date.parse(label.createdAt);
-    if (!Number.isFinite(createdMs)) {
-      throw new Error(`Label "${label.id}" has invalid createdAt timestamp "${label.createdAt}"`);
-    }
-    if (label.gulf !== undefined && !VALID_GULF_TAGS.has(label.gulf)) {
-      throw new Error(`Label "${label.id}" has invalid gulf tag "${String(label.gulf)}"`);
-    }
-    let bucket = buckets.get(label.traceId);
-    if (bucket === undefined) {
-      bucket = { traceId: label.traceId, earliestMs: createdMs, labels: [], modeIds: new Set() };
-      buckets.set(label.traceId, bucket);
-    } else if (createdMs < bucket.earliestMs) {
-      bucket.earliestMs = createdMs;
-    }
-    bucket.labels.push(label);
-  }
-  return [...buckets.values()].sort(
-    (a, b) => a.earliestMs - b.earliestMs || a.traceId.localeCompare(b.traceId),
-  );
 }
 
 function collectOpenCodes(buckets: readonly TraceBucket[]): OpenCodeSummary[] {
@@ -176,7 +132,6 @@ function recordModeLabel(
     }
     acc.gulf = label.gulf;
   }
-  bucket.modeIds.add(id);
   if (!acc.traceIds.has(bucket.traceId)) {
     acc.traceIds.add(bucket.traceId);
     recordTraceSegments(acc.segmentCounts, bucket.labels);
@@ -198,9 +153,9 @@ function toSegmentCountObject(
   for (const [key, values] of [...map.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const inner: Record<string, number> = {};
     for (const [val, count] of [...values.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      inner[val] = count;
+      defineOwnDataProperty(inner, val, count);
     }
-    out[key] = inner;
+    defineOwnDataProperty(out, key, inner);
   }
   return out;
 }

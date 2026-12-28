@@ -1,6 +1,7 @@
 import type { Segment } from "../fixtures/schema.ts";
 import type { SegmentReliabilitySummary, TaskQualityTag, TaskReliabilitySummary } from "../runner/reliability.ts";
 import type { SerializedAxisSummary, SerializedEvalReport } from "../runner/report.ts";
+import { ownValue } from "./object-utils.ts";
 import {
   VALID_LEVER_TYPES,
   type AxisDelta,
@@ -46,6 +47,10 @@ function validateLeverSpec(lever: SingleLeverSpec): void {
   }
 }
 
+function formatVersion(value: string | undefined): string {
+  return value === undefined ? "missing" : `"${value}"`;
+}
+
 function validateConfigDrift(
   baseline: SerializedEvalReport,
   after: SerializedEvalReport,
@@ -53,27 +58,30 @@ function validateConfigDrift(
 ): void {
   const beforeVersions = baseline.preRegistration.configVersions ?? {};
   const afterVersions = after.preRegistration.configVersions ?? {};
-  const allKeys = new Set([...Object.keys(beforeVersions), ...Object.keys(afterVersions)]);
+  const allKeys = new Set([
+    ...Object.keys(beforeVersions),
+    ...Object.keys(afterVersions),
+    ...Object.keys(lever.changedVersions),
+  ]);
   const undeclared: string[] = [];
 
   for (const key of [...allKeys].sort()) {
-    const beforeVal = beforeVersions[key];
-    const afterVal = afterVersions[key];
-    const declared = lever.changedVersions[key];
-    if (beforeVal !== afterVal && declared === undefined) {
-      undeclared.push(key);
+    const beforeVal = ownValue(beforeVersions, key);
+    const afterVal = ownValue(afterVersions, key);
+    const declared = ownValue(lever.changedVersions, key);
+    if (declared === undefined) {
+      if (beforeVal !== afterVal) undeclared.push(key);
+      continue;
     }
-    if (declared !== undefined) {
-      if (beforeVal !== undefined && beforeVal !== declared.before) {
-        throw new Error(
-          `Declared changedVersions["${key}"].before ("${declared.before}") contradicts baseline configVersions ("${beforeVal}")`,
-        );
-      }
-      if (afterVal !== undefined && afterVal !== declared.after) {
-        throw new Error(
-          `Declared changedVersions["${key}"].after ("${declared.after}") contradicts after configVersions ("${afterVal}")`,
-        );
-      }
+    if (beforeVal !== declared.before) {
+      throw new Error(
+        `Declared changedVersions["${key}"].before ("${declared.before}") contradicts baseline configVersions (${formatVersion(beforeVal)})`,
+      );
+    }
+    if (afterVal !== declared.after) {
+      throw new Error(
+        `Declared changedVersions["${key}"].after ("${declared.after}") contradicts after configVersions (${formatVersion(afterVal)})`,
+      );
     }
   }
   if (undeclared.length > 0) {
@@ -114,6 +122,19 @@ function computeAxisDeltas(
   return allNames.map((axis) => buildAxisDelta(axis, beforeMap.get(axis), afterMap.get(axis)));
 }
 
+type TaskTransition = "newlyFailing" | "newlyFlaky" | "recovered" | "none";
+
+const RECOVERABLE_TAGS = new Set<TaskQualityTag>(["hard_or_broken", "high_variance", "below_target"]);
+
+function classifyTaskTransition(beforeTag: TaskQualityTag, afterTag: TaskQualityTag): TaskTransition {
+  if (afterTag === "hard_or_broken" && beforeTag !== "hard_or_broken") return "newlyFailing";
+  if (afterTag === "high_variance" && beforeTag !== "high_variance" && beforeTag !== "hard_or_broken") {
+    return "newlyFlaky";
+  }
+  if (afterTag === "reliable" && RECOVERABLE_TAGS.has(beforeTag)) return "recovered";
+  return "none";
+}
+
 function computeTaskTransitions(
   segmentKey: keyof Segment,
   value: string,
@@ -135,17 +156,11 @@ function computeTaskTransitions(
   for (const task of afterTasks) {
     if (task.segment[segmentKey] !== value) continue;
     const beforeTag = beforeTags.get(task.fixtureId);
-    if (beforeTag === undefined) continue;
-    if (task.qualityTag === "hard_or_broken" && beforeTag !== "hard_or_broken") {
-      newlyFailingTasks.push(task.fixtureId);
-    } else if (task.qualityTag === "high_variance" && beforeTag !== "high_variance") {
-      newlyFlakyTasks.push(task.fixtureId);
-    } else if (
-      task.qualityTag === "reliable" &&
-      (beforeTag === "hard_or_broken" || beforeTag === "high_variance" || beforeTag === "below_target")
-    ) {
-      recoveredTasks.push(task.fixtureId);
-    }
+    if (beforeTag === undefined || beforeTag === "insufficient_trials") continue;
+    const transition = classifyTaskTransition(beforeTag, task.qualityTag);
+    if (transition === "newlyFailing") newlyFailingTasks.push(task.fixtureId);
+    else if (transition === "newlyFlaky") newlyFlakyTasks.push(task.fixtureId);
+    else if (transition === "recovered") recoveredTasks.push(task.fixtureId);
   }
   return {
     newlyFailingTasks: newlyFailingTasks.sort(),
@@ -259,6 +274,9 @@ export function compareSingleLever(input: CompareSingleLeverInput): SingleLeverC
     );
   }
   validateConfigDrift(input.baseline, input.after, input.lever);
+  if ((input.baselineTaxonomy === undefined) !== (input.afterTaxonomy === undefined)) {
+    throw new Error("baselineTaxonomy and afterTaxonomy must either both be provided or both be omitted");
+  }
   const failureModeDeltas =
     input.baselineTaxonomy !== undefined && input.afterTaxonomy !== undefined
       ? computeFailureModeDeltas(input.baselineTaxonomy, input.afterTaxonomy)

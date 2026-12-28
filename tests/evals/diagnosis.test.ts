@@ -161,12 +161,15 @@ describe("buildTraceBundle and collectTraceBundle", () => {
     ];
 
     const report = makeTrialReport({
+      fixtureId: `fx-${SECRET_TOKEN}`,
+      expectedStatus: `done-${SECRET_PASS}`,
+      segment: { ...BASE_SEGMENT },
       taskId: `task-${SECRET_TOKEN}`,
       actualStatus: `failed-${SECRET_PASS}`,
       summary: `leaked ${SECRET_TOKEN} and ${SECRET_PASS}`,
       resetError: `reset failed with ${SECRET_PASS}`,
       checks: [
-        { name: "status", outcome: "fail", detail: `bad ${SECRET_TOKEN}`, falseSuccess: true },
+        { name: `status-${SECRET_TOKEN}`, outcome: "fail", detail: `bad ${SECRET_TOKEN}`, falseSuccess: true },
         { name: "secrets", outcome: "fail", detail: "leak" },
       ],
       pollErrors: [
@@ -185,16 +188,18 @@ describe("buildTraceBundle and collectTraceBundle", () => {
     });
 
     const bundle = buildTraceBundle({
-      evalRunId: "eval-1",
+      evalRunId: `eval-${SECRET_PASS}`,
       report,
       mode: "reliability",
       traces,
       configVersions: { prompt: `v1-${SECRET_TOKEN}` },
-      secrets: SECRETS,
+      secrets: [...SECRETS, "en_US"],
     });
 
-    expect(bundle.evalRunId).toBe("eval-1");
-    expect(bundle.fixtureId).toBe("fx-1");
+    expect(bundle.evalRunId).toBe(`eval-${REDACTED}`);
+    expect(bundle.fixtureId).toBe(`fx-${REDACTED}`);
+    expect(bundle.expectedStatus).toBe(`done-${REDACTED}`);
+    expect(String(bundle.segment.locale)).toBe(REDACTED);
     expect(bundle.trialIndex).toBe(0);
     expect(bundle.mode).toBe("reliability");
     expect(bundle.taskId).toBe(`task-${REDACTED}`);
@@ -203,7 +208,7 @@ describe("buildTraceBundle and collectTraceBundle", () => {
     expect(bundle.resetError).toBe(`reset failed with ${REDACTED}`);
     expect(bundle.configVersions).toEqual({ prompt: `v1-${REDACTED}` });
     expect(bundle.checks[0]).toEqual({
-      name: "status",
+      name: `status-${REDACTED}`,
       outcome: "fail",
       detail: `bad ${REDACTED}`,
       falseSuccess: true,
@@ -239,7 +244,7 @@ describe("buildTraceBundle and collectTraceBundle", () => {
     });
     expect(empty.taskId).toBeNull();
     expect(empty.resetError).toBeUndefined();
-    expect(empty.configVersions).toBeUndefined();
+    expect("configVersions" in empty).toBe(false);
     expect(empty.eventCount).toBe(0);
     expect(empty.eventKindCounts).toEqual({});
     expect(empty.traceDurationMs).toBe(0);
@@ -256,6 +261,21 @@ describe("buildTraceBundle and collectTraceBundle", () => {
     });
     expect(single.traceDurationMs).toBe(0);
     expect(single.eventKindCounts).toEqual({ action: 1, error: 1 });
+
+    const twoValid = buildTraceBundle({
+      evalRunId: "e1",
+      report: makeTrialReport(),
+      mode: "smoke",
+      traces: [
+        makeEvent({ spanId: "s1", kind: "action", at: new Date("2026-01-01T10:00:00.000Z") }),
+        makeEvent({ spanId: "s2", kind: "__proto__" as TraceEvent["kind"], at: new Date("2026-01-01T10:00:01.250Z") }),
+      ],
+      secrets: SECRETS,
+    });
+    expect(twoValid.traceDurationMs).toBe(1250);
+    expect(Object.hasOwn(twoValid.eventKindCounts, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(twoValid.eventKindCounts, "__proto__")?.value).toBe(1);
+    expect(Object.getPrototypeOf(twoValid.eventKindCounts)).toBe(Object.prototype);
   });
 
   it("collects traces from TraceSource only when rawTaskId is non-null", async () => {
@@ -634,6 +654,64 @@ describe("createEmptyTaxonomy and buildTaxonomyReport", () => {
     expect(report.saturation.curve.map((point) => point.traceId)).toEqual(["tr-1", "tr-2"]);
     expect(report.failureModes[0]?.segmentCounts).toEqual({ app: { dolibarr: 1 } });
   });
+
+  it("never marks uncoded traces as saturated and handles __proto__, trimming, determinism, and milestones safely", () => {
+    const uncoded: HumanLabelRecord[] = Array.from({ length: 30 }, (_, i) =>
+      makeLabel({
+        id: `u-${i}`,
+        traceId: `u-tr-${i}`,
+        openCode: "needs review",
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, i, 0)).toISOString(),
+      }),
+    );
+    const uncodedReport = buildTaxonomyReport({ source: "local", pulledAt: "2026-01-01T01:00:00Z", labels: uncoded });
+    expect(uncodedReport.uniqueTraceCount).toBe(30);
+    expect(uncodedReport.failureModes).toEqual([]);
+    expect(uncodedReport.saturation.consecutiveZeroNewAtEnd).toBe(0);
+    expect(uncodedReport.saturation.saturated).toBe(false);
+
+    const protoSegment = JSON.parse('{"__proto__":{"__proto__":"__proto__","app":"dolibarr"}}') as Record<string, unknown>;
+    const lEarly = makeLabel({
+      id: "a",
+      traceId: "  tr-x ",
+      annotatorId: " alice ",
+      taskId: " task-1 ",
+      failureMode: "Alpha Mode",
+      gulf: "comprehension",
+      createdAt: "2026-01-01T10:00:00.000Z",
+      metadata: { segment: Object.getOwnPropertyDescriptor(protoSegment, "__proto__")?.value },
+    });
+    const lLate = makeLabel({
+      id: "b",
+      traceId: "tr-x",
+      annotatorId: "alice",
+      taskId: "task-2",
+      failureMode: "alpha mode!",
+      gulf: "comprehension",
+      createdAt: "2026-01-01T10:01:00.000Z",
+      metadata: { segment: { zeta: "z", alpha: "a" } },
+    });
+    const r1 = buildTaxonomyReport(
+      { source: "local", pulledAt: "2026-01-01T02:00:00Z", labels: [lEarly, lLate] },
+      { milestones: [10, 2, 10] },
+    );
+    const r2 = buildTaxonomyReport(
+      { source: "local", pulledAt: "2026-01-01T02:00:00Z", labels: [lLate, lEarly] },
+      { milestones: [10, 2, 10] },
+    );
+    expect(r1).toEqual(r2);
+    expect(r1.uniqueTraceCount).toBe(1);
+    expect(r1.failureModes[0]?.name).toBe("Alpha Mode");
+    expect(r1.failureModes[0]?.exemplars[0]?.taskId).toBe("task-1");
+    expect(r1.saturation.milestones.map((m) => m.target)).toEqual([2, 10]);
+    const segCounts = r1.failureModes[0]!.segmentCounts;
+    expect(Object.keys(segCounts)).toEqual(["__proto__", "alpha", "app", "zeta"]);
+    expect(segCounts.app).toEqual({ dolibarr: 1 });
+    expect(Object.hasOwn(segCounts, "__proto__")).toBe(true);
+    const protoInner = Object.getOwnPropertyDescriptor(segCounts, "__proto__")?.value as Record<string, number>;
+    expect(Object.getPrototypeOf(protoInner)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(protoInner, "__proto__")?.value).toBe(1);
+  });
 });
 
 describe("compareSingleLever", () => {
@@ -917,5 +995,88 @@ describe("compareSingleLever", () => {
     expect(() =>
       compareSingleLever({ baseline, after, lever: validLever, baselineTaxonomy: t1, afterTaxonomy: t2 }),
     ).toThrow(/Conflicting gulf tags/i);
+
+    expect(() =>
+      compareSingleLever({ baseline, after, lever: validLever, baselineTaxonomy: t1 }),
+    ).toThrow(/both be provided or both be omitted/i);
+
+    expect(() =>
+      compareSingleLever({ baseline, after, lever: validLever, afterTaxonomy: t2 }),
+    ).toThrow(/both be provided or both be omitted/i);
+
+    expect(() =>
+      compareSingleLever({
+        baseline,
+        after,
+        lever: { ...validLever, changedVersions: { "  ": { before: "v1", after: "v2" } } },
+      }),
+    ).toThrow(/keys must be non-empty/i);
+
+    const missingConfig = makeSerializedReport({
+      preRegistration: { ...baseline.preRegistration, configVersions: { model: "m1" } },
+    });
+    expect(() => compareSingleLever({ baseline: missingConfig, after, lever: validLever })).toThrow(
+      /contradicts baseline configVersions.*missing/i,
+    );
+    expect(() => compareSingleLever({ baseline, after: missingConfig, lever: validLever })).toThrow(
+      /contradicts after configVersions.*missing/i,
+    );
+
+    expect(() =>
+      compareSingleLever({
+        baseline,
+        after,
+        lever: { ...validLever, changedVersions: { constructor: { before: "v1", after: "v2" } } },
+      }),
+    ).toThrow(/contradicts baseline configVersions.*missing/i);
+
+    const protoAfter = makeSerializedReport({
+      preRegistration: {
+        ...baseline.preRegistration,
+        configVersions: { prompt: "v2", model: "m1", toString: "custom" },
+      },
+    });
+    expect(() => compareSingleLever({ baseline, after: protoAfter, lever: validLever })).toThrow(
+      /Undeclared configVersions drift.*toString/i,
+    );
+  });
+
+  it("supports all lever types, emitsPassK mismatch, recovery tags, and ignores insufficient_trials transitions", () => {
+    const base = makeSerializedReport({
+      tasks: [
+        makeTaskSummary("t-flaky", BASE_SEGMENT, "high_variance", 0.5, 0.2),
+        makeTaskSummary("t-below", BASE_SEGMENT, "below_target", 0.6, 0.5),
+        makeTaskSummary("t-insuff", BASE_SEGMENT, "insufficient_trials", null, null),
+        makeTaskSummary("t-hard", BASE_SEGMENT, "hard_or_broken", 0, 0),
+      ],
+    });
+    const after = makeSerializedReport({
+      evalRunId: "run-after",
+      preRegistration: {
+        ...base.preRegistration,
+        emitsPassK: false,
+        configVersions: { prompt: "v2", model: "m1" },
+      },
+      tasks: [
+        makeTaskSummary("t-flaky", BASE_SEGMENT, "reliable", 1, 1),
+        makeTaskSummary("t-below", BASE_SEGMENT, "reliable", 1, 1),
+        makeTaskSummary("t-insuff", BASE_SEGMENT, "hard_or_broken", 0, 0),
+        makeTaskSummary("t-hard", BASE_SEGMENT, "high_variance", 0.4, 0.1),
+      ],
+    });
+
+    for (const leverType of ["architecture", "model", "fine_tune"] as const) {
+      const result = compareSingleLever({
+        baseline: base,
+        after,
+        lever: { ...validLever, leverType },
+      });
+      expect(result.lever.leverType).toBe(leverType);
+      expect(result.segmentDeltas[0]?.medianPassKBefore).toBeNull();
+      expect(result.segmentDeltas[0]?.medianPassKAfter).toBeNull();
+      expect(result.segmentDeltas[0]?.recoveredTasks).toEqual(["t-below", "t-flaky"]);
+      expect(result.segmentDeltas[0]?.newlyFailingTasks).toEqual([]);
+      expect(result.segmentDeltas[0]?.newlyFlakyTasks).toEqual([]);
+    }
   });
 });

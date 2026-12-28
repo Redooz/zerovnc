@@ -4,13 +4,11 @@ import type { CheckResult, Verdict } from "../graders/result.ts";
 import type { ClassifiedPollError } from "../runner/poll-errors.ts";
 import type { EvalMode } from "../runner/types.ts";
 
-export type GulfTag = "comprehension" | "specification" | "generalization";
+export const GULF_TAGS = ["comprehension", "specification", "generalization"] as const;
 
-export const VALID_GULF_TAGS: ReadonlySet<GulfTag> = new Set([
-  "comprehension",
-  "specification",
-  "generalization",
-]);
+export type GulfTag = (typeof GULF_TAGS)[number];
+
+export const VALID_GULF_TAGS: ReadonlySet<GulfTag> = new Set(GULF_TAGS);
 
 export interface TraceBundle {
   readonly evalRunId: string;

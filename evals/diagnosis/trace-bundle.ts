@@ -5,6 +5,7 @@ import type { CheckResult } from "../graders/result.ts";
 import type { ClassifiedPollError } from "../runner/poll-errors.ts";
 import type { TrialReport } from "../runner/report-types.ts";
 import type { EvalMode } from "../runner/types.ts";
+import { defineOwnDataProperty } from "./object-utils.ts";
 import type { TraceBundle } from "./types.ts";
 
 export interface BuildTraceBundleInput {
@@ -47,7 +48,7 @@ function summarizeTraceEvents(traces: readonly TraceEvent[]): {
 
   const eventKindCounts: Partial<Record<TraceEventKind, number>> = {};
   for (const [kind, count] of [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    eventKindCounts[kind] = count;
+    defineOwnDataProperty(eventKindCounts, kind, count);
   }
 
   const traceDurationMs = validCount >= 2 ? maxMs - minMs : 0;
@@ -56,7 +57,7 @@ function summarizeTraceEvents(traces: readonly TraceEvent[]): {
 
 function redactCheck(check: CheckResult, secrets: readonly string[]): CheckResult {
   return {
-    name: check.name,
+    name: redactText(check.name, secrets),
     outcome: check.outcome,
     detail: redactText(check.detail, secrets),
     ...(check.falseSuccess === undefined ? {} : { falseSuccess: check.falseSuccess }),
@@ -78,14 +79,14 @@ export function buildTraceBundle(input: BuildTraceBundleInput): TraceBundle {
   const { eventKindCounts, traceDurationMs } = summarizeTraceEvents(redactedTraces);
 
   return {
-    evalRunId,
-    fixtureId: report.fixtureId,
+    evalRunId: redactText(evalRunId, secrets),
+    fixtureId: redactText(report.fixtureId, secrets),
     trialIndex: report.trialIndex,
     mode,
     taskId: report.taskId === null ? null : redactText(report.taskId, secrets),
     verdict: report.verdict,
-    segment: report.segment,
-    expectedStatus: report.expectedStatus,
+    segment: redactValue(report.segment, secrets),
+    expectedStatus: redactText(report.expectedStatus, secrets),
     actualStatus: redactText(report.actualStatus, secrets),
     elapsedMs: report.elapsedMs,
     timedOut: report.timedOut,
