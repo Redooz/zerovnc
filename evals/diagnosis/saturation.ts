@@ -46,6 +46,7 @@ export function buildSaturationReport(
 
   return {
     uniqueTraceCount,
+    codedTraceCount,
     milestones,
     curve,
     consecutiveZeroNewAtEnd: consecutiveZeroNew,

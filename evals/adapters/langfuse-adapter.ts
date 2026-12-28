@@ -1,5 +1,5 @@
 import type { EvalTelemetryBundle, EvalTelemetrySink, LabelSnapshot, LabelSource } from "../ports.ts";
-import { redactText } from "../redaction.ts";
+import { redactText, redactValue } from "../redaction.ts";
 import { describeError } from "../runner/poll-errors.ts";
 import { buildLangfuseIngestionBatch, mapLangfuseScoresToSnapshot } from "./langfuse-mapping.ts";
 
@@ -113,17 +113,13 @@ export class LangfuseAdapter implements EvalTelemetrySink, LabelSource {
       "Langfuse ingestion 207 response returned invalid JSON",
       "Langfuse ingestion 207 response read failed",
     );
-    const errors =
-      typeof body === "object" && body !== null && "errors" in body && Array.isArray(body.errors)
-        ? body.errors
-        : [];
-    if (errors.length > 0) {
-      const snippet = redactText(JSON.stringify(errors), this.allSecrets).trim().slice(0, 200);
+    if (typeof body !== "object" || body === null || Array.isArray(body) || !("errors" in body) || !Array.isArray(body.errors)) {
+      throw new Error("Langfuse ingestion 207 response returned invalid errors payload");
+    }
+    if (body.errors.length > 0) {
+      const snippet = JSON.stringify(redactValue(body.errors, this.allSecrets)).trim().slice(0, 200);
       throw new Error(
-        redactText(
-          `Langfuse ingestion partially rejected ${errors.length} event(s): ${snippet}`,
-          this.allSecrets,
-        ),
+        `Langfuse ingestion partially rejected ${body.errors.length} event(s): ${snippet}`,
       );
     }
   }

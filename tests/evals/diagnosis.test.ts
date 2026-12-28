@@ -333,6 +333,7 @@ describe("createEmptyTaxonomy and buildTaxonomyReport", () => {
     expect(empty.conflicts).toEqual([]);
     expect(empty.saturation).toEqual({
       uniqueTraceCount: 0,
+      codedTraceCount: 0,
       milestones: DEFAULT_SATURATION_MILESTONES.map((target) => ({
         target,
         reached: false,
@@ -666,6 +667,7 @@ describe("createEmptyTaxonomy and buildTaxonomyReport", () => {
     );
     const uncodedReport = buildTaxonomyReport({ source: "local", pulledAt: "2026-01-01T01:00:00Z", labels: uncoded });
     expect(uncodedReport.uniqueTraceCount).toBe(30);
+    expect(uncodedReport.saturation.codedTraceCount).toBe(0);
     expect(uncodedReport.failureModes).toEqual([]);
     expect(uncodedReport.saturation.consecutiveZeroNewAtEnd).toBe(0);
     expect(uncodedReport.saturation.saturated).toBe(false);

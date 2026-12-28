@@ -24,6 +24,7 @@ function formatUnknown(value: unknown): string {
 function isAutomatedScore(raw: Record<string, unknown>): boolean {
   const metadata = isPlainObject(raw.metadata) ? raw.metadata : undefined;
   if (metadata?.automated === true) return true;
+  if (raw.source === "EVAL") return true;
   return raw.source === "API" && asNonEmptyString(raw.authorUserId) === undefined;
 }
 
@@ -32,7 +33,8 @@ function extractGulf(raw: Record<string, unknown>, id: string, secrets: readonly
   if (typeof raw.gulf === "string" && VALID_GULF_TAGS.has(raw.gulf as GulfTag)) {
     return raw.gulf as GulfTag;
   }
-  throw new Error(redactText(`Langfuse score "${id}" has invalid gulf tag "${formatUnknown(raw.gulf)}"`, secrets));
+  const formatted = formatUnknown(redactValue(raw.gulf, secrets));
+  throw new Error(redactText(`Langfuse score "${id}" has invalid gulf tag "${formatted}"`, secrets));
 }
 
 function extractLabelValue(

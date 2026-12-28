@@ -66,6 +66,7 @@ export interface SaturationMilestone {
 
 export interface SaturationReport {
   readonly uniqueTraceCount: number;
+  readonly codedTraceCount: number;
   readonly milestones: readonly SaturationMilestone[];
   readonly curve: readonly SaturationPoint[];
   readonly consecutiveZeroNewAtEnd: number;

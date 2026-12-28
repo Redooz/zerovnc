@@ -713,3 +713,86 @@ describe("local-diagnosis-store", () => {
     }
   });
 });
+
+describe("Langfuse Round 2 security and contract regressions", () => {
+  it("redacts JSON-escaped secrets in 207 errors and malformed gulf objects, filters EVAL scores, and fails closed on invalid 207 payloads", async () => {
+    const escapedSecret = 'tok"en\\val\nline';
+    const baseBundle = makeBundle([]);
+    const adapter = new LangfuseAdapter({
+      baseUrl: "http://127.0.0.1:3000",
+      publicKey: "pk-r2",
+      secretKey: "sk-r2",
+      secrets: [escapedSecret],
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ successes: [], errors: [{ id: "e1", message: escapedSecret }] }), {
+          status: 207,
+        }),
+    });
+    try {
+      await adapter.recordTrial(baseBundle);
+      throw new Error("expected 207 rejection");
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      expect(msg).toContain("partially rejected 1 event(s)");
+      expect(msg).not.toContain('tok\\"en');
+      expect(msg).not.toContain("tok");
+    }
+
+    const malformed207 = new LangfuseAdapter({
+      baseUrl: "http://127.0.0.1:3000",
+      publicKey: "pk-r2",
+      secretKey: "sk-r2",
+      fetchImpl: async () => new Response(JSON.stringify({ errors: "boom" }), { status: 207 }),
+    });
+    await expect(malformed207.recordTrial(baseBundle)).rejects.toThrow(/invalid errors payload/);
+
+    const null207 = new LangfuseAdapter({
+      baseUrl: "http://127.0.0.1:3000",
+      publicKey: "pk-r2",
+      secretKey: "sk-r2",
+      fetchImpl: async () => new Response("null", { status: 207 }),
+    });
+    await expect(null207.recordTrial(baseBundle)).rejects.toThrow(/invalid errors payload/);
+
+    const evalFiltered = mapLangfuseScoresToSnapshot(
+      [
+        {
+          id: "eval-1",
+          traceId: "tr-eval",
+          name: "judge_score",
+          source: "EVAL",
+          value: 1,
+          timestamp: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "human-1",
+          traceId: "tr-human",
+          name: "failure_mode",
+          source: "ANNOTATION",
+          authorUserId: "u1",
+          stringValue: "Timeout",
+          timestamp: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      "2026-01-01T01:00:00.000Z",
+      [escapedSecret],
+    );
+    expect(evalFiltered.labels.map((l) => l.id)).toEqual(["human-1"]);
+
+    expect(() =>
+      mapLangfuseScoresToSnapshot(
+        [
+          {
+            id: "bad-gulf",
+            traceId: "tr-bad",
+            source: "ANNOTATION",
+            metadata: { gulf: { reason: escapedSecret } },
+            timestamp: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+        "2026-01-01T01:00:00.000Z",
+        [escapedSecret],
+      ),
+    ).toThrow(/\[REDACTED\]/);
+  });
+});
