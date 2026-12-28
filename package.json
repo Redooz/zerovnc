@@ -13,11 +13,7 @@
     "eval": "bun run evals/cli.ts",
     "timeline": "bun run src/bootstrap/timeline.ts",
     "bench:desktop": "bun run src/bootstrap/bench-desktop.ts",
-    "diagnose": "bun run src/bootstrap/diagnose.ts",
-    "bench:decisions": "bun run evals/bench/decisions.ts",
-    "bench:matrix": "bun run evals/bench/matrix.ts",
-    "bench:cache": "bun run evals/bench/cache.ts",
-    "bench:state": "bun run evals/bench/state.ts"
+    "diagnose": "bun run src/bootstrap/diagnose.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.10.0",

@@ -131,3 +131,39 @@ _Avoid_: Allowlist, junk data
 **App-State Evidence**:
 The deterministic pass/fail verdict per state check returned by the **Control Plane** after comparing live **Tracked Tables** against the **Baseline Snapshot**, or an explicit unavailable marker when no check could run.
 _Avoid_: DB dump, diff log, summary check
+
+**Trial**:
+One clean, independent end-to-end execution of a **Practice Fixture** against a freshly reset **Sandbox**, graded into per-axis verdicts and linked to its recorded execution trace.
+_Avoid_: Attempt, run, sample
+
+**Reliability Profile**:
+The pre-registered consecutive-success bar (`k`), total **Trial** count (`n`), and target `pass^k` threshold fixed before running an evaluation suite under strict **Trial** independence.
+_Avoid_: Retry count, benchmark config, pass threshold
+
+**Segment**:
+A declared structural slice of **Practice Fixtures**—such as **Target App**, locale, difficulty level, split, or coarse task type—along which `pass^1`, `pass^k`, and grader metrics are reported separately without averaging across slices.
+_Avoid_: Bucket, tag, category
+
+**Failure Mode**:
+A named, recurring defect observed directly during expert review of real **Trial** traces, backed by counts, concrete exemplars, and a **Gulf** tag rather than upfront speculation.
+_Avoid_: Bug guess, hypothesis, check
+
+**Gulf**:
+The root-cause class assigned to an observed **Failure Mode**: `comprehension` (unknown failure behavior), `specification` (ambiguous or incomplete instructions), or `generalization` (distribution or architecture gap).
+_Avoid_: Severity, priority, layer
+
+**Saturation**:
+The state reached during trace error analysis when inspecting fresh **Trial** traces stops producing new **Failure Mode**s.
+_Avoid_: Coverage, sample size
+
+**Semantic Gate**:
+A model-backed judgment—such as **Grounding**, **Verification**, or a binary semantic judge for an observed **Failure Mode**—whose decision threshold requires blind human agreement and formal calibration before its verdicts are trusted.
+_Avoid_: Heuristic, prompt check, LLM score
+
+**Calibration Run**:
+A version-frozen statistical evaluation of a **Semantic Gate** against blind expert labels across session-disjoint splits, enforcing pre-registered agreement, precision, recall, and minimum-detectable-effect bars before adopting a threshold.
+_Avoid_: Grid search, threshold sweep, tuning run
+
+**Holdout Split**:
+A locked partition of sessions, screens, or **Target Apps** never used during prompt authoring, rubric writing, or threshold selection, evaluated once to confirm generalization.
+_Avoid_: Test set, validation set, dev set

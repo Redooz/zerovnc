@@ -1,0 +1,13 @@
+{
+  "id": "E3",
+  "app": "dolibarr",
+  "locale": "en_US",
+  "level": "medium",
+  "split": "development",
+  "task_type": "query",
+  "instruction": "Count all overdue unpaid invoices across every page and reply with the exact count on the first line as 'answer: <number>'.",
+  "expected_status": "done",
+  "expected_answer": "45",
+  "expected_diff": [],
+  "allowlist": []
+}

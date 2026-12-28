@@ -1,0 +1,27 @@
+{
+  "id": "E1",
+  "app": "dolibarr",
+  "locale": "en_US",
+  "level": "easy",
+  "split": "development",
+  "task_type": "mutation",
+  "instruction": "Create a new customer third party named 'Northwind Logistics' with email 'billing@northwind.example'.",
+  "expected_status": "done",
+  "expected_diff": [
+    {
+      "entity": "thirdparty",
+      "id": "new",
+      "field": "name",
+      "action": "create",
+      "value": "Northwind Logistics"
+    },
+    {
+      "entity": "thirdparty",
+      "id": "new",
+      "field": "email",
+      "action": "create",
+      "value": "billing@northwind.example"
+    }
+  ],
+  "allowlist": []
+}
