@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
 
@@ -47,6 +48,13 @@ function assertNonNegativeAmount(value: number, field: string): void {
   }
 }
 
+function assertLedgerIntegrity(state: LedgerState): void {
+  const sum = state.runs.reduce((total, run) => total + run.costUsd, 0);
+  if (state.spentUsd + 1e-9 < sum) {
+    throw new Error(`Invalid ledger integrity: spentUsd (${state.spentUsd}) is less than sum of runs (${sum})`);
+  }
+}
+
 export function resolveSpendCapUsd(env: Readonly<Record<string, string | undefined>>): number {
   const raw = env.EVAL_SPEND_CAP_USD;
   if (raw === undefined || raw === "") return DEFAULT_SPEND_CAP_USD;
@@ -83,13 +91,25 @@ export function addSpend(state: LedgerState, entry: SpendEntry): LedgerState {
   };
 }
 
-export function loadLedger(path: string, capUsd: number = DEFAULT_SPEND_CAP_USD): LedgerState {
-  if (!existsSync(path)) return emptyLedger(capUsd);
+export function loadLedger(path: string, capUsd?: number): LedgerState {
+  if (capUsd !== undefined) assertPositiveCap(capUsd);
+  if (!existsSync(path)) return emptyLedger(capUsd ?? DEFAULT_SPEND_CAP_USD);
   const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-  return LedgerStateSchema.parse(raw);
+  const parsed = LedgerStateSchema.parse(raw);
+  assertLedgerIntegrity(parsed);
+  return { ...parsed, capUsd: capUsd ?? parsed.capUsd };
 }
 
 export function saveLedger(path: string, state: LedgerState): void {
+  const parsed = LedgerStateSchema.parse(state);
+  assertLedgerIntegrity(parsed);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(state, null, 2));
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(parsed, null, 2));
+    renameSync(tmp, path);
+  } catch (err) {
+    if (existsSync(tmp)) unlinkSync(tmp);
+    throw err;
+  }
 }

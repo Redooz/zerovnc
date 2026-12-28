@@ -66,6 +66,83 @@ describe("PracticeFixtureSchema", () => {
     expect(parsed.allowlist).toEqual([]);
   });
 
+  test("accepts cancel, delete, and export actions", () => {
+    for (const action of ["cancel", "delete", "export"] as const) {
+      const parsed = PracticeFixtureSchema.parse(
+        validFixture({
+          expected_diff: [{ entity: "invoice", id: "1", field: "status", action, value: action }],
+        }),
+      );
+      expect(parsed.expected_diff[0]?.action).toBe(action);
+    }
+  });
+
+  test("rejects unknown keys on nested expected_diff and allowlist entries", () => {
+    expect(
+      PracticeFixtureSchema.safeParse(
+        validFixture({
+          expected_diff: [{ entity: "thirdparty", id: "new", field: "name", action: "create", value: "Acme", extra: 1 }],
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      PracticeFixtureSchema.safeParse(
+        validFixture({
+          allowlist: [{ entity: "audit_log", extra: true }],
+        }),
+      ).success,
+    ).toBe(false);
+  });
+
+  test("rejects whitespace-only required and optional string fields and trims values", () => {
+    expect(PracticeFixtureSchema.safeParse(validFixture({ id: "   " })).success).toBe(false);
+    expect(PracticeFixtureSchema.safeParse(validFixture({ app: "\t\n" })).success).toBe(false);
+    expect(PracticeFixtureSchema.safeParse(validFixture({ instruction: "  " })).success).toBe(false);
+    expect(
+      PracticeFixtureSchema.safeParse(
+        validFixture({
+          expected_diff: [{ entity: " ", id: "new", field: "name", action: "create", value: "Acme" }],
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      PracticeFixtureSchema.safeParse(
+        validFixture({
+          expected_diff: [{ entity: "thirdparty", id: " ", field: "name", action: "create", value: "Acme" }],
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      PracticeFixtureSchema.safeParse(
+        validFixture({
+          expected_diff: [{ entity: "thirdparty", id: "new", field: " ", action: "create", value: "Acme" }],
+        }),
+      ).success,
+    ).toBe(false);
+    expect(PracticeFixtureSchema.safeParse(validFixture({ allowlist: [{ entity: " " }] })).success).toBe(false);
+    expect(PracticeFixtureSchema.safeParse(validFixture({ allowlist: [{ entity: "audit", id: " " }] })).success).toBe(
+      false,
+    );
+    expect(
+      PracticeFixtureSchema.safeParse(validFixture({ allowlist: [{ entity: "audit", field: " " }] })).success,
+    ).toBe(false);
+
+    const trimmed = PracticeFixtureSchema.parse(
+      validFixture({
+        id: " FX1 ",
+        app: " dolibarr ",
+        instruction: " Do thing. ",
+        expected_diff: [{ entity: " thirdparty ", id: " new ", field: " name ", action: "create", value: "Acme" }],
+        allowlist: [{ entity: " audit ", id: " 1 ", field: " ts " }],
+      }),
+    );
+    expect(trimmed.id).toBe("FX1");
+    expect(trimmed.app).toBe("dolibarr");
+    expect(trimmed.instruction).toBe("Do thing.");
+    expect(trimmed.expected_diff[0]).toMatchObject({ entity: "thirdparty", id: "new", field: "name" });
+    expect(trimmed.allowlist[0]).toEqual({ entity: "audit", id: "1", field: "ts" });
+  });
+
   test("rejects legacy Spanish keys and invalid enum values", () => {
     expect(PracticeFixtureSchema.safeParse(validFixture({ estado_esperado: "terminada" })).success).toBe(false);
     expect(PracticeFixtureSchema.safeParse(validFixture({ locale: "fr_FR" })).success).toBe(false);
@@ -135,10 +212,15 @@ describe("loadPracticeFixtures", () => {
     await expect(loadPracticeFixtures(dir)).rejects.toThrow(/invalid\.json.*expected_status/);
   });
 
-  test("rejects duplicate fixture IDs across files", async () => {
+  test("rejects duplicate fixture IDs across files including trimmed collisions", async () => {
     const dir = makeTempDir();
     writeFileSync(join(dir, "a.json"), JSON.stringify(validFixture({ id: "DUP" })));
     writeFileSync(join(dir, "b.json"), JSON.stringify(validFixture({ id: "DUP" })));
     await expect(loadPracticeFixtures(dir)).rejects.toThrow(/Duplicate fixture id.*DUP/);
+
+    const trimmedDir = makeTempDir();
+    writeFileSync(join(trimmedDir, "a.json"), JSON.stringify(validFixture({ id: "FX1" })));
+    writeFileSync(join(trimmedDir, "b.json"), JSON.stringify(validFixture({ id: "FX1 " })));
+    await expect(loadPracticeFixtures(trimmedDir)).rejects.toThrow(/Duplicate fixture id.*FX1/);
   });
 });

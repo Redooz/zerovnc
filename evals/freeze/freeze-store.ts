@@ -1,10 +1,13 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
 
-const NonEmptyStringSchema = z.string().trim().min(1);
-const StringMapSchema = z.record(z.string(), z.string());
+const NonEmptyStringSchema = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim() === value, "must not have leading or trailing whitespace");
+const StringMapSchema = z.record(NonEmptyStringSchema, NonEmptyStringSchema);
 
 const FrozenConfigSchema = z.object({
   version: NonEmptyStringSchema,
@@ -52,19 +55,71 @@ export interface HoldoutMarker {
   readonly runId: string;
 }
 
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (value === null || typeof value !== "object") return value;
-  const record = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) {
-    sorted[key] = canonicalize(record[key]);
+function canonicalSerialize(value: unknown, seen: WeakSet<object>): string {
+  if (value === null) return "null";
+  switch (typeof value) {
+    case "boolean":
+      return value ? "B:true" : "B:false";
+    case "string":
+      return `S:${JSON.stringify(value)}`;
+    case "number":
+      if (!Number.isFinite(value)) {
+        throw new TypeError(`Cannot canonically hash non-finite number: ${String(value)}`);
+      }
+      return `N:${JSON.stringify(value)}`;
+    case "object":
+      break;
+    default:
+      throw new TypeError(`Cannot canonically hash value of type ${typeof value}`);
   }
-  return sorted;
+
+  if (seen.has(value)) {
+    throw new TypeError("Cannot canonically hash circular reference");
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const items: string[] = [];
+      for (let i = 0; i < value.length; i++) {
+        items.push(canonicalSerialize(value[i], seen));
+      }
+      return `A:[${items.join(",")}]`;
+    }
+    if (value instanceof Date) {
+      if (!Number.isFinite(value.getTime())) {
+        throw new TypeError("Cannot canonically hash invalid Date");
+      }
+      return `D:${JSON.stringify(value.toISOString())}`;
+    }
+    if (value instanceof RegExp) {
+      return `R:${JSON.stringify(value.source)}:${JSON.stringify(value.flags)}`;
+    }
+    if (value instanceof Set) {
+      const items = [...value].map((item) => canonicalSerialize(item, seen)).sort();
+      return `T:[${items.join(",")}]`;
+    }
+    if (value instanceof Map) {
+      const entries = [...value.entries()]
+        .map(([k, v]) => `${canonicalSerialize(k, seen)}=>${canonicalSerialize(v, seen)}`)
+        .sort();
+      return `M:[${entries.join(",")}]`;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new TypeError(`Cannot canonically hash non-plain object: ${value.constructor?.name ?? "unknown"}`);
+    }
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalSerialize(record[key], seen)}`);
+    return `O:{${entries.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 export function hashCanonical(value: unknown): string {
-  const serialized = JSON.stringify(canonicalize(value));
+  const serialized = canonicalSerialize(value, new WeakSet<object>());
   return createHash("sha256").update(serialized).digest("hex");
 }
 
@@ -132,7 +187,20 @@ export function loadFrozen(path: string): FrozenConfig {
 export function saveFrozen(path: string, frozen: FrozenConfig): void {
   const parsed = FrozenConfigSchema.parse(frozen);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(parsed, null, 2));
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(parsed, null, 2));
+    try {
+      linkSync(tmp, path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new Error(`frozen config already exists (${path}); refusing to overwrite`);
+      }
+      throw err;
+    }
+  } finally {
+    if (existsSync(tmp)) unlinkSync(tmp);
+  }
 }
 
 export function assertHoldoutAllowed(markerPath: string): void {

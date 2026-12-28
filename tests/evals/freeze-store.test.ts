@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -52,6 +52,78 @@ describe("hashCanonical", () => {
     expect(hashCanonical({ a: 1 })).not.toBe(hashCanonical({ a: 2 }));
     expect(hashCanonical({ a: { x: 1 } })).not.toBe(hashCanonical({ a: { x: 2 } }));
   });
+
+  test("distinguishes types, special values, and __proto__ without collisions", () => {
+    const date = new Date("2026-12-28T12:00:00.000Z");
+    const hashes = new Set([
+      hashCanonical(date),
+      hashCanonical({ $type: "Date", iso: date.toISOString() }),
+      hashCanonical(date.toISOString()),
+      hashCanonical(/abc/gi),
+      hashCanonical(/abc/g),
+      hashCanonical(new RegExp("a/i")),
+      hashCanonical(new RegExp("a", "i")),
+      hashCanonical(new Set([1, 2])),
+      hashCanonical([1, 2]),
+      hashCanonical(new Map([["a", 1]])),
+      hashCanonical({ a: 1 }),
+      hashCanonical(JSON.parse('{"__proto__": 1}')),
+      hashCanonical({}),
+      hashCanonical(null),
+      hashCanonical("null"),
+      hashCanonical(1),
+      hashCanonical("1"),
+      hashCanonical(true),
+      hashCanonical(false),
+      hashCanonical("true"),
+    ]);
+    expect(hashes.size).toBe(20);
+
+    expect(hashCanonical(new Set([1, 2]))).not.toBe(hashCanonical(new Set([1, 3])));
+    expect(hashCanonical(new Map([["a", 1]]))).not.toBe(hashCanonical(new Map([["a", 2]])));
+    expect(hashCanonical(new Map([["a", 1]]))).not.toBe(hashCanonical(new Map([["b", 1]])));
+    expect(hashCanonical(new Set([1, 2]))).toBe(hashCanonical(new Set([2, 1])));
+    expect(
+      hashCanonical(
+        new Map([
+          ["b", 2],
+          ["a", 1],
+        ]),
+      ),
+    ).toBe(
+      hashCanonical(
+        new Map([
+          ["a", 1],
+          ["b", 2],
+        ]),
+      ),
+    );
+    expect(hashCanonical(Object.create(null))).toBe(hashCanonical({}));
+
+    const shared = { k: 1 };
+    expect(hashCanonical({ left: shared, right: shared })).toBe(hashCanonical({ left: { k: 1 }, right: { k: 1 } }));
+  });
+
+  test("rejects undefined, non-finite numbers, invalid Date, symbols, functions, bigints, non-plain objects, and cycles", () => {
+    expect(() => hashCanonical(undefined)).toThrow(TypeError);
+    expect(() => hashCanonical({ a: undefined })).toThrow(TypeError);
+    expect(() => hashCanonical([undefined])).toThrow(TypeError);
+    expect(() => hashCanonical(Number.NaN)).toThrow(TypeError);
+    expect(() => hashCanonical(Number.POSITIVE_INFINITY)).toThrow(TypeError);
+    expect(() => hashCanonical(Number.NEGATIVE_INFINITY)).toThrow(TypeError);
+    expect(() => hashCanonical(new Date("invalid"))).toThrow(TypeError);
+    expect(() => hashCanonical(Symbol("s"))).toThrow(TypeError);
+    expect(() => hashCanonical(() => 1)).toThrow(TypeError);
+    expect(() => hashCanonical(1n)).toThrow(TypeError);
+    class Custom {
+      a = 1;
+    }
+    expect(() => hashCanonical(new Custom())).toThrow(TypeError);
+
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => hashCanonical(cyclic)).toThrow(/circular/i);
+  });
 });
 
 describe("createFrozen and frozenMismatches", () => {
@@ -81,9 +153,11 @@ describe("createFrozen and frozenMismatches", () => {
     expect(frozenMismatches(frozen, sampleSetup())).toEqual([]);
   });
 
-  test("rejects empty or whitespace-only version strings and hashes", () => {
+  test("rejects empty, whitespace-only, or leading/trailing whitespace fields including models and prompts", () => {
     const setup = sampleSetup();
     expect(() => createFrozen(setup, { version: " ", frozenAt: "2026-12-28T12:00:00.000Z" })).toThrow();
+    expect(() => createFrozen(setup, { version: " frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" })).toThrow();
+    expect(() => createFrozen(setup, { version: "frozen.v2 ", frozenAt: "2026-12-28T12:00:00.000Z" })).toThrow();
     expect(() => createFrozen(setup, { version: "frozen.v2", frozenAt: "" })).toThrow();
     expect(() =>
       createFrozen({ ...setup, datasetHash: "" }, { version: "frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" }),
@@ -96,7 +170,7 @@ describe("createFrozen and frozenMismatches", () => {
     ).toThrow();
     expect(() =>
       createFrozen(
-        { ...setup, rubricVersion: "" },
+        { ...setup, rubricVersion: "rubric.v1 " },
         { version: "frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" },
       ),
     ).toThrow();
@@ -112,9 +186,33 @@ describe("createFrozen and frozenMismatches", () => {
         { version: "frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" },
       ),
     ).toThrow();
+    expect(() =>
+      createFrozen(
+        { ...setup, models: { "": "model-a" } },
+        { version: "frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" },
+      ),
+    ).toThrow();
+    expect(() =>
+      createFrozen(
+        { ...setup, models: { decision: " " } },
+        { version: "frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" },
+      ),
+    ).toThrow();
+    expect(() =>
+      createFrozen(
+        { ...setup, prompts: { " grounding": "v3" } },
+        { version: "frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" },
+      ),
+    ).toThrow();
+    expect(() =>
+      createFrozen(
+        { ...setup, prompts: { grounding: "v3 " } },
+        { version: "frozen.v2", frozenAt: "2026-12-28T12:00:00.000Z" },
+      ),
+    ).toThrow();
   });
 
-  test("reports every changed, removed, and added field", () => {
+  test("reports every changed, removed, and added field in sorted key order", () => {
     const frozen = createFrozen(sampleSetup(), {
       version: "frozen.v2",
       frozenAt: "2026-12-28T12:00:00.000Z",
@@ -130,17 +228,19 @@ describe("createFrozen and frozenMismatches", () => {
     };
 
     const problems = frozenMismatches(frozen, drifted);
-    expect(problems).toContain("datasetHash changed: ds-hash-1 -> ds-hash-2");
-    expect(problems).toContain("splitManifestHash changed: split-hash-1 -> split-hash-2");
-    expect(problems).toContain("rubricVersion changed: rubric.v1 -> rubric.v2");
-    expect(problems).toContain("extractionVersion changed: extract.v1 -> extract.v2");
-    expect(problems).toContain("scoreMatrixVersion changed: matrix.v1 -> matrix.v2");
-    expect(problems).toContain("model decision changed: model-a -> model-x");
-    expect(problems).toContain("model verifier changed: model-b -> unset");
-    expect(problems).toContain("model judge changed: unset -> model-new");
-    expect(problems).toContain("prompt grounding changed: v3 -> v4");
-    expect(problems).toContain("prompt verification changed: v2 -> unset");
-    expect(problems).toContain("prompt extra changed: unset -> v1");
+    expect(problems).toEqual([
+      "datasetHash changed: ds-hash-1 -> ds-hash-2",
+      "splitManifestHash changed: split-hash-1 -> split-hash-2",
+      "rubricVersion changed: rubric.v1 -> rubric.v2",
+      "extractionVersion changed: extract.v1 -> extract.v2",
+      "scoreMatrixVersion changed: matrix.v1 -> matrix.v2",
+      "model decision changed: model-a -> model-x",
+      "model judge changed: unset -> model-new",
+      "model verifier changed: model-b -> unset",
+      "prompt extra changed: unset -> v1",
+      "prompt grounding changed: v3 -> v4",
+      "prompt verification changed: v2 -> unset",
+    ]);
   });
 });
 
@@ -153,6 +253,24 @@ describe("saveFrozen and loadFrozen", () => {
     });
     saveFrozen(path, frozen);
     expect(loadFrozen(path)).toEqual(frozen);
+  });
+
+  test("saveFrozen refuses to overwrite an existing file and leaves no temp files", () => {
+    const dir = makeTempDir();
+    const path = join(dir, "frozen.json");
+    const first = createFrozen(sampleSetup(), {
+      version: "frozen.v1",
+      frozenAt: "2026-12-28T12:00:00.000Z",
+    });
+    const second = createFrozen(sampleSetup(), {
+      version: "frozen.v2",
+      frozenAt: "2026-12-29T12:00:00.000Z",
+    });
+
+    saveFrozen(path, first);
+    expect(() => saveFrozen(path, second)).toThrow(/refusing to overwrite/);
+    expect(loadFrozen(path)).toEqual(first);
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   test("loadFrozen rejects missing or invalid files", () => {
@@ -180,6 +298,20 @@ describe("holdout one-shot marker", () => {
       recordHoldoutRun(markerPath, { configHash: "other", recordedAt: "2026-12-29T00:00:00.000Z", runId: "cal-2" }),
     ).toThrow(/already confirmed/);
     expect(JSON.parse(readFileSync(markerPath, "utf8"))).toEqual(first);
+  });
+
+  test("recordHoldoutRun rethrows non-EEXIST filesystem errors", () => {
+    const dir = join(makeTempDir(), "readonly");
+    mkdirSync(dir);
+    chmodSync(dir, 0o555);
+    try {
+      const markerPath = join(dir, "holdout.confirmed.json");
+      expect(() =>
+        recordHoldoutRun(markerPath, { configHash: "h", recordedAt: "t", runId: "r" }),
+      ).toThrow(/EACCES|permission denied/i);
+    } finally {
+      chmodSync(dir, 0o755);
+    }
   });
 
   test("recordHoldoutRun rejects empty marker fields", () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -92,14 +92,18 @@ describe("ledger operations", () => {
     }
   });
 
-  test("addSpend appends entry immutably and rejects negative or non-finite costUsd", () => {
+  test("addSpend appends entry immutably, copies entry defensively, and rejects negative or non-finite costUsd", () => {
     const initial = emptyLedger(5);
-    const updated = addSpend(initial, {
+    const entry = {
       at: "2026-12-28T00:00:00.000Z",
       runId: "run-1",
       category: "judge",
       costUsd: 0.15,
-    });
+    };
+    const updated = addSpend(initial, entry);
+    entry.runId = "mutated";
+    entry.costUsd = 999;
+
     expect(initial.spentUsd).toBe(0);
     expect(initial.runs).toEqual([]);
     expect(updated.spentUsd).toBeCloseTo(0.15, 10);
@@ -139,6 +143,79 @@ describe("ledger persistence", () => {
     });
     saveLedger(path, state);
     expect(loadLedger(path)).toEqual(state);
+  });
+
+  test("loadLedger validates capUsd unconditionally and overrides stored cap on existing files", () => {
+    const path = join(makeTempDir(), "ledger.json");
+    const state = addSpend(emptyLedger(10), {
+      at: "2026-12-28T10:00:00.000Z",
+      runId: "cal-1",
+      category: "grounding",
+      costUsd: 1.25,
+    });
+    saveLedger(path, state);
+
+    expect(loadLedger(path, 3)).toEqual({ ...state, capUsd: 3 });
+    expect(loadLedger(path, 25)).toEqual({ ...state, capUsd: 25 });
+    expect(loadLedger(path)).toEqual(state);
+
+    for (const invalidCap of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => loadLedger(path, invalidCap)).toThrow();
+    }
+  });
+
+  test("loadLedger rejects ledger where spentUsd is below sum of runs", () => {
+    const dir = makeTempDir();
+    const tampered = join(dir, "tampered.json");
+    writeFileSync(
+      tampered,
+      JSON.stringify({
+        capUsd: 5,
+        spentUsd: 0.5,
+        runs: [
+          { at: "t1", runId: "r1", category: "c", costUsd: 0.4 },
+          { at: "t2", runId: "r2", category: "c", costUsd: 0.2 },
+        ],
+      }),
+    );
+    expect(() => loadLedger(tampered)).toThrow(/integrity/);
+
+    const rounded = join(dir, "rounded.json");
+    writeFileSync(
+      rounded,
+      JSON.stringify({
+        capUsd: 5,
+        spentUsd: 0.3,
+        runs: [
+          { at: "t1", runId: "r1", category: "c", costUsd: 0.1 },
+          { at: "t2", runId: "r2", category: "c", costUsd: 0.2 },
+        ],
+      }),
+    );
+    expect(loadLedger(rounded).spentUsd).toBe(0.3);
+  });
+
+  test("saveLedger validates schema and integrity and cleans up temp file on write failure", () => {
+    const dir = makeTempDir();
+    const path = join(dir, "ledger.json");
+    expect(() => saveLedger(path, { capUsd: 0, spentUsd: 0, runs: [] })).toThrow();
+    expect(() =>
+      saveLedger(path, {
+        capUsd: 5,
+        spentUsd: 0,
+        runs: [{ at: "t", runId: "r", category: "c", costUsd: 1 }],
+      }),
+    ).toThrow(/integrity/);
+
+    const targetDir = join(dir, "dir-target");
+    writeFileSync(targetDir, "placeholder");
+    const nestedUnderFile = join(targetDir, "ledger.json");
+    expect(() => saveLedger(nestedUnderFile, emptyLedger(5))).toThrow();
+
+    const dirAsTarget = join(dir, "as-dir");
+    mkdirSync(dirAsTarget);
+    expect(() => saveLedger(dirAsTarget, emptyLedger(5))).toThrow();
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   test("loadLedger rejects corrupted or invalid ledger files", () => {

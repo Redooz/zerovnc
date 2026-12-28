@@ -1,7 +1,9 @@
 import type { TraceEvent } from "../src/domain/execution/types.ts";
 import type { AgentSubmission } from "./fixtures.ts";
+import type { Segment } from "./fixtures/schema.ts";
 import type { AgentOutcome } from "./graders/index.ts";
 import type { AppStateEvidence } from "./graders/app-state.ts";
+import type { CheckOutcome } from "./graders/result.ts";
 
 export interface RequestBudget {
   readonly timeoutMs: number;
@@ -23,7 +25,7 @@ export interface TraceSource {
 
 export interface EvalCheckOutcome {
   readonly name: string;
-  readonly outcome: "pass" | "fail" | "not_evaluated";
+  readonly outcome: CheckOutcome;
   readonly detail?: string;
 }
 
@@ -34,7 +36,7 @@ export interface EvalTelemetryBundle {
   readonly mode: "reliability" | "smoke" | "learning";
   readonly taskId: string | null;
   readonly verdict: "pass" | "fail" | "not_evaluated";
-  readonly segment: Readonly<Record<string, string>>;
+  readonly segment: Segment;
   readonly checks: readonly EvalCheckOutcome[];
   readonly traces: readonly TraceEvent[];
   readonly metadata?: Readonly<Record<string, unknown>>;

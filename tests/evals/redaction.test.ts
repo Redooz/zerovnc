@@ -1,15 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { findLeakedSecrets, REDACTED, redactText, redactValue } from "../../evals/redaction.ts";
+import { countLeakedSecrets, REDACTED, redactText, redactValue } from "../../evals/redaction.ts";
 
-describe("findLeakedSecrets", () => {
-  test("returns unique non-empty secrets found in text", () => {
-    const found = findLeakedSecrets("token=abc123 pw=xyz abc123", ["", "abc123", "abc123", "missing", "xyz"]);
-    expect(found).toEqual(["abc123", "xyz"]);
+describe("countLeakedSecrets", () => {
+  test("counts unique non-empty secrets found in text", () => {
+    expect(countLeakedSecrets("token=abc123 pw=xyz abc123", ["", "abc123", "abc123", "missing", "xyz"])).toBe(2);
   });
 
-  test("returns empty array when no secrets appear or list is empty", () => {
-    expect(findLeakedSecrets("clean output", ["secret-1", ""])).toEqual([]);
-    expect(findLeakedSecrets("clean output", [])).toEqual([]);
+  test("returns zero when no secrets appear or list is empty", () => {
+    expect(countLeakedSecrets("clean output", ["secret-1", ""])).toBe(0);
+    expect(countLeakedSecrets("clean output", [])).toBe(0);
   });
 });
 
@@ -23,6 +22,12 @@ describe("redactText", () => {
 
   test("replaces longer overlapping secrets before shorter substrings", () => {
     expect(redactText("token=abc-12345", ["abc", "abc-12345"])).toBe("token=[REDACTED]");
+  });
+
+  test("replaces secrets in a single pass without corrupting the sentinel or interpreting regex metacharacters", () => {
+    expect(redactText("RED and token=abc", ["RED", "abc"])).toBe("[REDACTED] and token=[REDACTED]");
+    expect(redactText("E=secret", ["E", "secret"])).toBe("[REDACTED]=[REDACTED]");
+    expect(redactText("key=a.b[c]+(d)? and axb", ["a.b[c]+(d)?"])).toBe("key=[REDACTED] and axb");
   });
 
   test("returns text unchanged when no non-empty secrets are configured", () => {
@@ -102,6 +107,79 @@ describe("redactValue", () => {
     const outErr = redactValue(cyclicErr, ["pw-99"]);
     expect(outErr.message).toBe("bad [REDACTED]");
     expect((outErr as { ref: Error }).ref).toBe(outErr);
+  });
+
+  test("redacts Error own secret key, primitive cause, and preserves __proto__ as own property", () => {
+    const err = new Error("boom", { cause: "raw secret-val cause" });
+    Object.defineProperty(err, "hdr-secret-val", {
+      value: "v-secret-val",
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(err, "__proto__", {
+      value: "proto-secret-val",
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+
+    const redacted = redactValue(err, ["secret-val"]);
+
+    expect(redacted).toBeInstanceOf(Error);
+    expect((redacted as { cause: unknown }).cause).toBe("raw [REDACTED] cause");
+    expect(Object.getOwnPropertyDescriptor(redacted, "hdr-[REDACTED]")?.value).toBe("v-[REDACTED]");
+    expect(Object.getOwnPropertyDescriptor(redacted, "__proto__")?.value).toBe("proto-[REDACTED]");
+    expect(Object.getPrototypeOf(redacted)).toBe(Error.prototype);
+  });
+
+  test("redacts plain object __proto__ own property without mutating prototype", () => {
+    const input = Object.create(null) as Record<string, unknown>;
+    Object.defineProperty(input, "__proto__", {
+      value: { token: "pw-1" },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+
+    const output = redactValue(input, ["pw-1"]);
+
+    expect(Object.getPrototypeOf(output)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(output, "__proto__")?.value).toEqual({ token: "[REDACTED]" });
+    expect(Object.prototype.hasOwnProperty.call(output, "__proto__")).toBe(true);
+  });
+
+  test("redacts binary buffers and ArrayBuffers fail-closed", () => {
+    expect<unknown>(redactValue(Buffer.from("secret-val"), ["secret-val"])).toBe(REDACTED);
+    expect<unknown>(redactValue(new Uint8Array([1, 2, 3]), ["secret-val"])).toBe(REDACTED);
+    expect<unknown>(redactValue(new ArrayBuffer(4), ["secret-val"])).toBe(REDACTED);
+  });
+
+  test("redacts URL to a string without percent-encoding the sentinel", () => {
+    const url = new URL("https://user:secret-val@example.com/path?token=secret-val");
+    const redacted = redactValue(url, ["secret-val"]);
+    expect<unknown>(redacted).toBe("https://user:[REDACTED]@example.com/path?token=[REDACTED]");
+  });
+
+  test("redacts Map and Set keys, values, and cycles without mutating inputs", () => {
+    const map = new Map<unknown, unknown>([["key-sec-1", "val-sec-1"]]);
+    map.set("self", map);
+    const set = new Set<unknown>(["item-sec-1"]);
+    set.add(set);
+
+    const outMap = redactValue(map, ["sec-1"]);
+    expect(outMap).toBeInstanceOf(Map);
+    expect(outMap).not.toBe(map);
+    expect(outMap.get("key-[REDACTED]")).toBe("val-[REDACTED]");
+    expect(outMap.get("self")).toBe(outMap);
+    expect(map.get("key-sec-1")).toBe("val-sec-1");
+
+    const outSet = redactValue(set, ["sec-1"]);
+    expect(outSet).toBeInstanceOf(Set);
+    expect(outSet).not.toBe(set);
+    expect(outSet.has("item-[REDACTED]")).toBe(true);
+    expect(outSet.has(outSet)).toBe(true);
+    expect(set.has("item-sec-1")).toBe(true);
   });
 
   test("returns input unchanged when secrets list has no non-empty values", () => {

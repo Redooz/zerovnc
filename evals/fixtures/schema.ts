@@ -7,11 +7,13 @@ export const LevelSchema = z.enum(["easy", "medium", "hard"]);
 export const SplitSchema = z.enum(["development", "held_out"]);
 export const TaskTypeSchema = z.enum(["mutation", "query", "refusal"]);
 
+const NonEmptyTrimmedStringSchema = z.string().trim().min(1);
+
 export const ExpectedChangeSchema = z
   .object({
-    entity: z.string().min(1),
-    id: z.string().min(1),
-    field: z.string().min(1),
+    entity: NonEmptyTrimmedStringSchema,
+    id: NonEmptyTrimmedStringSchema,
+    field: NonEmptyTrimmedStringSchema,
     action: z.enum(["create", "update", "cancel", "delete", "export"]),
     value: z.unknown(),
   })
@@ -19,21 +21,21 @@ export const ExpectedChangeSchema = z
 
 export const AllowlistEntrySchema = z
   .object({
-    entity: z.string().min(1),
-    id: z.string().min(1).optional(),
-    field: z.string().min(1).optional(),
+    entity: NonEmptyTrimmedStringSchema,
+    id: NonEmptyTrimmedStringSchema.optional(),
+    field: NonEmptyTrimmedStringSchema.optional(),
   })
   .strict();
 
 export const PracticeFixtureSchema = z
   .object({
-    id: z.string().min(1),
-    app: z.string().min(1),
+    id: NonEmptyTrimmedStringSchema,
+    app: NonEmptyTrimmedStringSchema,
     locale: LocaleSchema,
     level: LevelSchema,
     split: SplitSchema,
     task_type: TaskTypeSchema,
-    instruction: z.string().min(1),
+    instruction: NonEmptyTrimmedStringSchema,
     expected_status: z.enum(["done", "failed"]),
     expected_answer: z.union([z.string(), z.number()]).transform(String).optional(),
     reason_keys: z.array(z.string()).default([]),
