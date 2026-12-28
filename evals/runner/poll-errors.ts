@@ -65,43 +65,47 @@ function extractErrorCode(error: Error): string | undefined {
   return undefined;
 }
 
-export function classifyPollError(error: unknown, secrets: readonly string[] = []): ClassifiedPollError {
-  if (error instanceof EvalHttpError) {
-    const message = redactText(error.message, secrets);
-    if (error.status === 429) {
-      return { disposition: "transient", kind: "rate_limited", status: error.status, message };
-    }
-    if (error.status >= 500 && error.status <= 599) {
-      return { disposition: "transient", kind: "server_error", status: error.status, message };
-    }
-    if (error.status >= 400 && error.status <= 499) {
-      return { disposition: "permanent", kind: "client_error", status: error.status, message };
-    }
-    return { disposition: "permanent", kind: "unknown", status: error.status, message };
-  }
+export function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : "unknown error";
+}
 
+function classifyHttpError(error: EvalHttpError, secrets: readonly string[]): ClassifiedPollError {
+  const message = redactText(error.message, secrets);
+  if (error.status === 429) {
+    return { disposition: "transient", kind: "rate_limited", status: error.status, message };
+  }
+  if (error.status >= 500 && error.status <= 599) {
+    return { disposition: "transient", kind: "server_error", status: error.status, message };
+  }
+  if (error.status >= 400 && error.status <= 499) {
+    return { disposition: "permanent", kind: "client_error", status: error.status, message };
+  }
+  return { disposition: "permanent", kind: "unknown", status: error.status, message };
+}
+
+function classifyErrorInstance(error: Error, secrets: readonly string[]): ClassifiedPollError {
+  const message = redactText(error.message, secrets);
+  if (error.name === "TimeoutError" || error.name === "AbortError") {
+    return { disposition: "transient", kind: "timeout", message };
+  }
+  const code = extractErrorCode(error);
+  if (
+    (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) ||
+    (error.name === "TypeError" && TRANSIENT_FETCH_MESSAGE_RE.test(error.message))
+  ) {
+    return { disposition: "transient", kind: "network", message };
+  }
+  return { disposition: "permanent", kind: "unknown", message };
+}
+
+export function classifyPollError(error: unknown, secrets: readonly string[] = []): ClassifiedPollError {
+  if (error instanceof EvalHttpError) return classifyHttpError(error, secrets);
   if (error instanceof EvalSchemaError) {
     return { disposition: "permanent", kind: error.kind, message: redactText(error.message, secrets) };
   }
-
   if (error instanceof SyntaxError) {
     return { disposition: "permanent", kind: "invalid_json", message: redactText(error.message, secrets) };
   }
-
-  if (error instanceof Error) {
-    const message = redactText(error.message, secrets);
-    if (error.name === "TimeoutError" || error.name === "AbortError") {
-      return { disposition: "transient", kind: "timeout", message };
-    }
-    const code = extractErrorCode(error);
-    if (
-      (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) ||
-      (error.name === "TypeError" && TRANSIENT_FETCH_MESSAGE_RE.test(error.message))
-    ) {
-      return { disposition: "transient", kind: "network", message };
-    }
-    return { disposition: "permanent", kind: "unknown", message };
-  }
-
+  if (error instanceof Error) return classifyErrorInstance(error, secrets);
   return { disposition: "permanent", kind: "unknown", message: redactText(String(error), secrets) };
 }

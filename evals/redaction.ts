@@ -80,24 +80,36 @@ export function redactValue<T>(value: T, secrets: readonly string[]): T {
   return redactNode(value, known, new WeakMap<object, unknown>()) as T;
 }
 
-function redactNode(node: unknown, known: readonly string[], seen: WeakMap<object, unknown>): unknown {
-  if (typeof node === "string") return replaceAllSecrets(node, known);
-  if (node === null || typeof node !== "object" || node instanceof Date) return node;
-  if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer || node instanceof SharedArrayBuffer) return REDACTED;
-  if (node instanceof URL) return redactUrl(node, known);
+function redactOwnEntries(
+  source: object,
+  target: object,
+  known: readonly string[],
+  seen: WeakMap<object, unknown>,
+): void {
+  for (const [key, child] of Object.entries(source)) {
+    defineOwnDataProperty(target, replaceAllSecrets(key, known), redactNode(child, known, seen));
+  }
+}
 
-  const existing = seen.get(node);
-  if (existing !== undefined) return existing;
+function redactError(node: Error, known: readonly string[], seen: WeakMap<object, unknown>): Error {
+  const copy = new Error(replaceAllSecrets(node.message, known));
+  seen.set(node, copy);
+  copy.name = replaceAllSecrets(node.name, known);
+  if (node.stack !== undefined) copy.stack = replaceAllSecrets(node.stack, known);
+  if ("cause" in node && node.cause !== undefined) {
+    (copy as Error & { cause: unknown }).cause = redactNode(node.cause, known, seen);
+  }
+  redactOwnEntries(node, copy, known, seen);
+  return copy;
+}
 
+function redactContainer(node: object, known: readonly string[], seen: WeakMap<object, unknown>): unknown {
   if (Array.isArray(node)) {
     const out: unknown[] = [];
     seen.set(node, out);
-    for (const item of node) {
-      out.push(redactNode(item, known, seen));
-    }
+    for (const item of node) out.push(redactNode(item, known, seen));
     return out;
   }
-
   if (node instanceof Map) {
     const out = new Map<unknown, unknown>();
     seen.set(node, out);
@@ -106,34 +118,25 @@ function redactNode(node: unknown, known: readonly string[], seen: WeakMap<objec
     }
     return out;
   }
-
   if (node instanceof Set) {
     const out = new Set<unknown>();
     seen.set(node, out);
-    for (const item of node.values()) {
-      out.add(redactNode(item, known, seen));
-    }
+    for (const item of node.values()) out.add(redactNode(item, known, seen));
     return out;
   }
-
-  if (node instanceof Error) {
-    const copy = new Error(replaceAllSecrets(node.message, known));
-    seen.set(node, copy);
-    copy.name = replaceAllSecrets(node.name, known);
-    if (node.stack !== undefined) copy.stack = replaceAllSecrets(node.stack, known);
-    if ("cause" in node && node.cause !== undefined) {
-      (copy as Error & { cause: unknown }).cause = redactNode(node.cause, known, seen);
-    }
-    for (const [key, child] of Object.entries(node)) {
-      defineOwnDataProperty(copy, replaceAllSecrets(key, known), redactNode(child, known, seen));
-    }
-    return copy;
-  }
-
+  if (node instanceof Error) return redactError(node, known, seen);
   const out: Record<string, unknown> = {};
   seen.set(node, out);
-  for (const [key, child] of Object.entries(node)) {
-    defineOwnDataProperty(out, replaceAllSecrets(key, known), redactNode(child, known, seen));
-  }
+  redactOwnEntries(node, out, known, seen);
   return out;
+}
+
+function redactNode(node: unknown, known: readonly string[], seen: WeakMap<object, unknown>): unknown {
+  if (typeof node === "string") return replaceAllSecrets(node, known);
+  if (node === null || typeof node !== "object" || node instanceof Date) return node;
+  if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer || node instanceof SharedArrayBuffer) return REDACTED;
+  if (node instanceof URL) return redactUrl(node, known);
+  const existing = seen.get(node);
+  if (existing !== undefined) return existing;
+  return redactContainer(node, known, seen);
 }

@@ -1,6 +1,13 @@
+import { extractSegment } from "../fixtures/schema.ts";
 import type { Verdict } from "../graders/result.ts";
-import type { SegmentReliabilitySummary, TaskReliabilitySummary } from "./reliability.ts";
-import type { EvalMode, EvalReport, PreRegistrationHeader, TrialReport } from "./runner.ts";
+import {
+  computeSegmentSummaries,
+  computeTaskReliability,
+  type SegmentReliabilitySummary,
+  type TaskReliabilitySummary,
+} from "./reliability.ts";
+import type { EvalReport, PreRegistrationHeader, TrialReport } from "./report-types.ts";
+import type { EvalMode, EvalOptions, RunPlan } from "./types.ts";
 
 export interface CalibrationProvenance {
   readonly axisName: string;
@@ -131,6 +138,43 @@ export function serializeEvalReport(
     tasks: report.tasks,
     segments: report.segments,
     trials: report.trials,
+  };
+}
+
+export function buildEvalReport(
+  options: EvalOptions,
+  plan: RunPlan,
+  trials: readonly TrialReport[],
+  warnings: readonly string[],
+): EvalReport {
+  const counts: Record<Verdict, number> = { pass: 0, fail: 0, not_evaluated: 0 };
+  const verdictsByFixture = new Map<string, Verdict[]>();
+  for (const trial of trials) {
+    counts[trial.verdict] += 1;
+    const list = verdictsByFixture.get(trial.fixtureId);
+    if (list) list.push(trial.verdict);
+    else verdictsByFixture.set(trial.fixtureId, [trial.verdict]);
+  }
+  const tasks = options.fixtures.map((loaded) =>
+    computeTaskReliability({
+      fixtureId: loaded.fixture.id,
+      segment: extractSegment(loaded.fixture),
+      verdicts: verdictsByFixture.get(loaded.fixture.id) ?? [],
+      profile: plan.profile,
+      emitPassK: plan.emitsPassK,
+    }),
+  );
+  const segments = computeSegmentSummaries(tasks);
+  return {
+    evalRunId: plan.evalRunId,
+    generatedAt: new Date().toISOString(),
+    mode: plan.mode,
+    preRegistration: plan.preRegistration,
+    warnings,
+    counts,
+    trials,
+    tasks,
+    segments,
   };
 }
 
