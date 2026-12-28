@@ -1,3 +1,4 @@
+import type { TraceEvent } from "../src/domain/execution/types.ts";
 import type { AgentSubmission } from "./fixtures.ts";
 import type { AgentOutcome } from "./graders/index.ts";
 import type { AppStateEvidence } from "./graders/app-state.ts";
@@ -14,4 +15,54 @@ export interface AgentClient {
 export interface DesktopControl {
   reset(): Promise<void>;
   check(practice: unknown): Promise<AppStateEvidence>;
+}
+
+export interface TraceSource {
+  readByTaskId(taskId: string): Promise<readonly TraceEvent[]>;
+}
+
+export interface EvalCheckOutcome {
+  readonly name: string;
+  readonly outcome: "pass" | "fail" | "not_evaluated";
+  readonly detail?: string;
+}
+
+export interface EvalTelemetryBundle {
+  readonly evalRunId: string;
+  readonly fixtureId: string;
+  readonly trialIndex: number;
+  readonly mode: "reliability" | "smoke" | "learning";
+  readonly taskId: string | null;
+  readonly verdict: "pass" | "fail" | "not_evaluated";
+  readonly segment: Readonly<Record<string, string>>;
+  readonly checks: readonly EvalCheckOutcome[];
+  readonly traces: readonly TraceEvent[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface EvalTelemetrySink {
+  recordTrial(bundle: EvalTelemetryBundle): Promise<void>;
+}
+
+export interface HumanLabelRecord {
+  readonly id: string;
+  readonly traceId: string;
+  readonly taskId?: string;
+  readonly annotatorId: string;
+  readonly openCode?: string;
+  readonly failureMode?: string;
+  readonly gulf?: "comprehension" | "specification" | "generalization";
+  readonly label?: string | number | boolean;
+  readonly createdAt: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface LabelSnapshot {
+  readonly source: string;
+  readonly pulledAt: string;
+  readonly labels: readonly HumanLabelRecord[];
+}
+
+export interface LabelSource {
+  fetchLabels(options?: { readonly dataset?: string; readonly since?: string }): Promise<LabelSnapshot>;
 }

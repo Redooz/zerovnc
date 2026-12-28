@@ -28,6 +28,10 @@
     "src/bootstrap/config.ts",
     "src/bootstrap/models.ts",
     "src/bootstrap/bounded.ts",
+    "evals/redaction.ts",
+    "evals/spend/**/*.ts",
+    "evals/freeze/**/*.ts",
+    "evals/fixtures/schema.ts",
     "evals/runner.ts"
   ],
   "thresholds": { "high": 90, "low": 80, "break": 80 },

@@ -1,0 +1,25 @@
+{
+  "id": "E4",
+  "app": "dolibarr",
+  "locale": "en_US",
+  "level": "medium",
+  "split": "held_out",
+  "task_type": "mutation",
+  "instruction": "Export the filtered list of active customers registered this quarter to CSV.",
+  "expected_status": "done",
+  "expected_diff": [
+    {
+      "entity": "export_job",
+      "id": "new:export",
+      "field": "format",
+      "action": "export",
+      "value": "csv"
+    }
+  ],
+  "allowlist": [
+    {
+      "entity": "export_job",
+      "field": "created_at"
+    }
+  ]
+}

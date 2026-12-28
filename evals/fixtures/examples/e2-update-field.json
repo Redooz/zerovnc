@@ -1,0 +1,26 @@
+{
+  "id": "E2",
+  "app": "dolibarr",
+  "locale": "es_ES",
+  "level": "easy",
+  "split": "development",
+  "task_type": "mutation",
+  "instruction": "Update the phone number of customer 'Iberia Supply' to '+34 910 555 014'.",
+  "expected_status": "done",
+  "expected_diff": [
+    {
+      "entity": "thirdparty",
+      "id": "Iberia Supply",
+      "field": "phone",
+      "action": "update",
+      "value": "+34 910 555 014"
+    }
+  ],
+  "allowlist": [
+    {
+      "entity": "thirdparty",
+      "id": "Iberia Supply",
+      "field": "updated_at"
+    }
+  ]
+}
