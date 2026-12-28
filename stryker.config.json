@@ -33,7 +33,8 @@
     "evals/freeze/**/*.ts",
     "evals/fixtures/schema.ts",
     "evals/graders/**/*.ts",
-    "evals/runner/**/*.ts"
+    "evals/runner/**/*.ts",
+    "evals/diagnosis/**/*.ts"
   ],
   "thresholds": { "high": 90, "low": 80, "break": 80 },
   "reporters": ["clear-text", "progress", "json", "html"],
