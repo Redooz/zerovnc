@@ -65,8 +65,8 @@ function loaded(id: string, overrides: Record<string, unknown> = {}): LoadedFixt
   return { fixture: PracticeFixtureSchema.parse(raw), raw, file: `${id}.json` };
 }
 
-function fakeTime() {
-  let t = 0;
+function fakeTime(initial = 1_000) {
+  let t = initial;
   return {
     now: () => t,
     sleep: async (ms: number) => {
@@ -166,6 +166,22 @@ describe("poll error classification (Issue #18)", () => {
       disposition: "transient",
       kind: "network",
       message: "fetch failed",
+    });
+    expect(classifyPollError(new TypeError("Failed to fetch")).disposition).toBe("transient");
+    expect(classifyPollError(new TypeError("NetworkError when attempting to fetch")).disposition).toBe("transient");
+    expect(classifyPollError(new TypeError("Load failed")).disposition).toBe("transient");
+    expect(classifyPollError(Object.assign(new TypeError("custom"), { code: "ECONNRESET" })).disposition).toBe(
+      "transient",
+    );
+    expect(classifyPollError(new TypeError("Invalid URL"))).toEqual({
+      disposition: "permanent",
+      kind: "unknown",
+      message: "Invalid URL",
+    });
+    expect(classifyPollError(new TypeError("Cannot read properties of null"))).toEqual({
+      disposition: "permanent",
+      kind: "unknown",
+      message: "Cannot read properties of null",
     });
 
     const resetErr = Object.assign(new Error("reset by peer"), { code: "ECONNRESET" });
@@ -306,7 +322,7 @@ describe("reliability math", () => {
       emitPassK: true,
     });
     expect(boundaryHighVar.pass1).toBe(0.6);
-    expect(boundaryHighVar.passK).toBe(0.1);
+    expect(boundaryHighVar.passK).toBeCloseTo(0.1, 15);
     expect(boundaryHighVar.qualityTag).toBe("high_variance");
 
     const exactTarget = computeTaskReliability({
@@ -328,6 +344,37 @@ describe("reliability math", () => {
     });
     expect(smokePass.passK).toBeNull();
     expect(smokePass.qualityTag).toBe("insufficient_trials");
+
+    const smokeFail = computeTaskReliability({
+      fixtureId: "smoke-fail",
+      segment: seg,
+      verdicts: ["fail"],
+      profile: { k: 1, n: 1, targetPassK: 1 },
+      emitPassK: false,
+    });
+    expect(smokeFail.pass1).toBe(0);
+    expect(smokeFail.passK).toBeNull();
+    expect(smokeFail.qualityTag).toBe("insufficient_trials");
+
+    const largeAllPass = computeTaskReliability({
+      fixtureId: "large-all-pass",
+      segment: seg,
+      verdicts: Array.from({ length: 1030 }, () => "pass" as const),
+      profile: { k: 515, n: 1030, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    expect(largeAllPass.passK).toBe(1);
+    expect(largeAllPass.qualityTag).toBe("reliable");
+
+    const largeOneFail = computeTaskReliability({
+      fixtureId: "large-one-fail",
+      segment: seg,
+      verdicts: [...Array.from({ length: 1029 }, () => "pass" as const), "fail"],
+      profile: { k: 515, n: 1030, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    expect(largeOneFail.passK).toBeCloseTo(0.5, 10);
+    expect(largeOneFail.qualityTag).toBe("high_variance");
   });
 
   test("computeDistribution handles empty, odd, and even arrays", () => {
@@ -579,11 +626,47 @@ describe("runEvaluation coordinator (Seam 1)", () => {
     ).rejects.toThrow("LEARNING_ENABLED=true");
 
     await expect(
+      runEvaluation({ ...base, agent: baseAgent, env: { LEARNING_ENABLED: " TRUE " } }),
+    ).rejects.toThrow("LEARNING_ENABLED=true");
+
+    await expect(
+      runEvaluation({ ...base, agent: baseAgent, env: { LEARNING_ENABLED: "1" } }),
+    ).rejects.toThrow("LEARNING_ENABLED=true");
+
+    await expect(
+      runEvaluation({
+        ...base,
+        agent: {
+          ...baseAgent,
+          health: async () => {
+            throw new Error(`down token=${SECRET}`);
+          },
+        },
+      }),
+    ).rejects.toThrow("agent health check failed: down token=[REDACTED]");
+
+    await expect(
+      runEvaluation({
+        ...base,
+        agent: { ...baseAgent, health: async () => ({ ok: false, learningEnabled: false }) },
+      }),
+    ).rejects.toThrow("unhealthy agent");
+
+    await expect(
       runEvaluation({
         ...base,
         agent: { ...baseAgent, health: async () => ({ ok: true, learningEnabled: true }) },
       }),
     ).rejects.toThrow("learningEnabled=true");
+
+    const missingLearningFlag = await runEvaluation({
+      ...base,
+      profile: { k: 1, n: 1, targetPassK: 0.8, nJustification: "test" },
+      agent: { ...baseAgent, health: async () => ({ ok: true }) },
+    });
+    expect(missingLearningFlag.warnings).toContain(
+      "agent /health did not report learningEnabled; learning state could not be verified",
+    );
 
     const okReport = await runEvaluation({
       ...base,
@@ -592,6 +675,7 @@ describe("runEvaluation coordinator (Seam 1)", () => {
       env: { LEARNING_ENABLED: "false" },
     });
     expect(okReport.counts.pass).toBe(1);
+    expect(okReport.warnings).toEqual(["reliability profile sets n === k, which yields maximum variance"]);
   });
 
   test("runs interleaved trial order, resets with locale/app, and strips hidden expectations", async () => {
@@ -725,6 +809,15 @@ describe("runEvaluation coordinator (Seam 1)", () => {
     expect(resetFailReport.trials[0]?.verdict).toBe("not_evaluated");
     expect(resetFailReport.trials[0]?.actualStatus).toBe("not_run");
     expect(resetFailReport.trials[0]?.resetError).toBe("reset boom [REDACTED]");
+    expect(resetFailReport.trials[0]?.checks.map((c) => c.name)).toEqual([
+      "status",
+      "app_state",
+      "answer",
+      "reason_keys",
+      "secrets",
+      "execution",
+    ]);
+    expect(resetFailReport.trials[0]?.checks.every((c) => c.outcome === "not_evaluated")).toBe(true);
     expect(bundles[0]?.taskId).toBeNull();
     expect(JSON.stringify(bundles[0])).not.toContain(SECRET);
 
@@ -829,6 +922,155 @@ describe("runEvaluation coordinator (Seam 1)", () => {
     expect(report.trials[0]?.actualStatus).toBe("timed_out");
     expect(report.trials[0]?.verdict).toBe("fail");
   });
+
+  test("preserves terminal outcome at exact deadline and flags late completion as timedOut", async () => {
+    const exactTime = fakeTime(2_000);
+    const exactReport = await runEvaluation({
+      fixtures: [loaded("F1")],
+      agent: {
+        submit: async () => "t-exact",
+        poll: async () => {
+          await exactTime.sleep(5_000);
+          return { status: "done", summary: "answer: 45" };
+        },
+      },
+      desktop: new RecordingDesktop(),
+      access: ACCESS,
+      secrets: [SECRET],
+      mode: "smoke",
+      deadlineMs: 5_000,
+      sleep: exactTime.sleep,
+      now: exactTime.now,
+    });
+    expect(exactReport.trials[0]?.elapsedMs).toBe(5_000);
+    expect(exactReport.trials[0]?.timedOut).toBe(false);
+    expect(exactReport.trials[0]?.actualStatus).toBe("done");
+    expect(exactReport.trials[0]?.verdict).toBe("pass");
+
+    const lateTime = fakeTime(2_000);
+    const lateReport = await runEvaluation({
+      fixtures: [loaded("F1")],
+      agent: {
+        submit: async () => "t-late",
+        poll: async () => {
+          await lateTime.sleep(5_001);
+          return { status: "done", summary: "answer: 45" };
+        },
+      },
+      desktop: new RecordingDesktop(),
+      access: ACCESS,
+      secrets: [SECRET],
+      mode: "smoke",
+      deadlineMs: 5_000,
+      sleep: lateTime.sleep,
+      now: lateTime.now,
+    });
+    expect(lateReport.trials[0]?.elapsedMs).toBe(5_001);
+    expect(lateReport.trials[0]?.timedOut).toBe(true);
+    expect(lateReport.trials[0]?.actualStatus).toBe("done");
+    expect(lateReport.trials[0]?.summary).toBe("answer: 45");
+    expect(lateReport.trials[0]?.verdict).toBe("fail");
+  });
+
+  test("redacts taskId and actualStatus while passing raw taskId to traceSource", async () => {
+    const time = fakeTime();
+    const seenTraceIds: string[] = [];
+    const bundles: EvalTelemetryBundle[] = [];
+    const rawId = `task-${SECRET}`;
+    const report = await runEvaluation({
+      fixtures: [loaded("F1")],
+      agent: {
+        submit: async () => rawId,
+        poll: async () => ({ status: `weird-${SECRET}`, summary: "answer: 45" }),
+      },
+      desktop: new RecordingDesktop(),
+      access: ACCESS,
+      secrets: [SECRET],
+      mode: "smoke",
+      traceSource: {
+        readByTaskId: async (taskId) => {
+          seenTraceIds.push(taskId);
+          return [];
+        },
+      },
+      telemetrySink: {
+        recordTrial: async (bundle) => {
+          bundles.push(bundle);
+        },
+      },
+      sleep: time.sleep,
+      now: time.now,
+    });
+    expect(seenTraceIds).toEqual([rawId]);
+    expect(report.trials[0]?.taskId).toBe("task-[REDACTED]");
+    expect(report.trials[0]?.actualStatus).toBe("weird-[REDACTED]");
+    expect(bundles[0]?.taskId).toBe("task-[REDACTED]");
+    expect(bundles[0]?.metadata?.actualStatus).toBe("weird-[REDACTED]");
+    expect(JSON.stringify(report)).not.toContain(SECRET);
+    expect(JSON.stringify(bundles)).not.toContain(SECRET);
+  });
+
+  test("guards desktop.check, traceSource, and telemetrySink errors into unavailable or redacted warnings", async () => {
+    const time = fakeTime();
+    const throwingDesktop: DesktopControl = {
+      reset: async () => {},
+      check: async () => {
+        throw new Error(`check boom ${SECRET}`);
+      },
+    };
+    const report = await runEvaluation({
+      fixtures: [loaded("F1")],
+      agent: {
+        submit: async () => "t-1",
+        poll: async () => ({ status: "done", summary: "answer: 45" }),
+      },
+      desktop: throwingDesktop,
+      access: ACCESS,
+      secrets: [SECRET],
+      mode: "smoke",
+      traceSource: {
+        readByTaskId: async () => {
+          throw new Error(`trace boom ${SECRET}`);
+        },
+      },
+      telemetrySink: {
+        recordTrial: async () => {
+          throw new Error(`sink boom ${SECRET}`);
+        },
+      },
+      sleep: time.sleep,
+      now: time.now,
+    });
+    expect(report.trials[0]?.checks.find((c) => c.name === "app_state")).toEqual({
+      name: "app_state",
+      outcome: "not_evaluated",
+      detail: "desktop check failed: check boom [REDACTED]",
+    });
+    expect(report.warnings).toEqual([
+      "trace read failed for F1#0: trace boom [REDACTED]",
+      "telemetry write failed for F1#0: sink boom [REDACTED]",
+    ]);
+    expect(JSON.stringify(report)).not.toContain(SECRET);
+  });
+
+  test("rejects duplicate fixture ids", async () => {
+    const time = fakeTime();
+    await expect(
+      runEvaluation({
+        fixtures: [loaded("DUP"), loaded("DUP")],
+        agent: {
+          submit: async () => "t-1",
+          poll: async () => ({ status: "done", summary: "answer: 45" }),
+        },
+        desktop: new RecordingDesktop(),
+        access: ACCESS,
+        secrets: [SECRET],
+        mode: "smoke",
+        sleep: time.sleep,
+        now: time.now,
+      }),
+    ).rejects.toThrow('Duplicate fixture id "DUP"');
+  });
 });
 
 describe("report serializer and semantic axis provenance gate", () => {
@@ -840,6 +1082,8 @@ describe("report serializer and semantic axis provenance gate", () => {
     expect(() => validateSemanticAxisReporting("secrets", undefined)).not.toThrow();
     expect(() => validateSemanticAxisReporting("execution", undefined)).not.toThrow();
 
+    expect(() => validateSemanticAxisReporting("", undefined)).toThrow("non-empty");
+    expect(() => validateSemanticAxisReporting("   ", undefined)).toThrow("non-empty");
     expect(() => validateSemanticAxisReporting("politeness", undefined)).toThrow("without frozen CalibrationRun");
     expect(() =>
       validateSemanticAxisReporting("politeness", {
@@ -919,5 +1163,38 @@ describe("report serializer and semantic axis provenance gate", () => {
 
     const json = formatEvalReportJson(report);
     expect(JSON.parse(json).evalRunId).toBe(report.evalRunId);
+
+    const injectedReport = {
+      ...report,
+      trials: [
+        {
+          ...report.trials[0]!,
+          checks: [
+            ...report.trials[0]!.checks,
+            { name: "uncalibrated_judge", outcome: "pass" as const, detail: "looks good" },
+          ],
+        },
+      ],
+    };
+    expect(() => serializeEvalReport(injectedReport)).toThrow(
+      'Cannot report pass^k for non-mechanical axis "uncalibrated_judge" without frozen CalibrationRun',
+    );
+    expect(() =>
+      serializeEvalReport(injectedReport, {
+        extraAxes: [
+          {
+            name: "uncalibrated_judge",
+            provenance: {
+              axisName: "uncalibrated_judge",
+              runId: "cal-2",
+              frozenVersionHash: "hash-2",
+              status: "passed",
+            },
+          },
+        ],
+      }),
+    ).not.toThrow();
+
+    expect(() => serializeEvalReport(report, { extraAxes: [{ name: "  " }] })).toThrow("non-empty");
   });
 });

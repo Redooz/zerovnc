@@ -72,6 +72,16 @@ export function combinations(n: number, k: number): number {
   return Number(result);
 }
 
+function computePassK(nPasses: number, nEvaluated: number, k: number): number {
+  if (nPasses < k) return 0;
+  if (nPasses === nEvaluated) return 1;
+  let p = 1;
+  for (let i = 0; i < k; i += 1) {
+    p *= (nPasses - i) / (nEvaluated - i);
+  }
+  return p;
+}
+
 export function computeTaskReliability(input: TaskReliabilityInput): TaskReliabilitySummary {
   let nPasses = 0;
   let nFails = 0;
@@ -88,9 +98,7 @@ export function computeTaskReliability(input: TaskReliabilityInput): TaskReliabi
   const passK =
     !input.emitPassK || insufficientValidTrials
       ? null
-      : nPasses < input.profile.k
-        ? 0
-        : combinations(nPasses, input.profile.k) / combinations(nEvaluated, input.profile.k);
+      : computePassK(nPasses, nEvaluated, input.profile.k);
 
   return {
     fixtureId: input.fixtureId,
@@ -112,8 +120,8 @@ function classifyQualityTag(
   passK: number | null,
   targetPassK: number,
 ): TaskQualityTag {
-  if (pass1 === 0) return "hard_or_broken";
   if (passK === null) return "insufficient_trials";
+  if (pass1 === 0) return "hard_or_broken";
   if (passK >= targetPassK) return "reliable";
   if (pass1 !== null && pass1 >= HIGH_VARIANCE_PASS1_FLOOR) return "high_variance";
   return "below_target";

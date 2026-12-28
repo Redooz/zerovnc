@@ -55,6 +55,8 @@ const TRANSIENT_NETWORK_CODES = new Set([
   "UND_ERR_BODY_TIMEOUT",
 ]);
 
+const TRANSIENT_FETCH_MESSAGE_RE = /^(fetch failed|failed to fetch|networkerror|load failed)/i;
+
 function extractErrorCode(error: Error): string | undefined {
   if ("code" in error && typeof error.code === "string") return error.code;
   if ("cause" in error && error.cause instanceof Error && "code" in error.cause && typeof error.cause.code === "string") {
@@ -92,7 +94,10 @@ export function classifyPollError(error: unknown, secrets: readonly string[] = [
       return { disposition: "transient", kind: "timeout", message };
     }
     const code = extractErrorCode(error);
-    if (error.name === "TypeError" || (code !== undefined && TRANSIENT_NETWORK_CODES.has(code))) {
+    if (
+      (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) ||
+      (error.name === "TypeError" && TRANSIENT_FETCH_MESSAGE_RE.test(error.message))
+    ) {
       return { disposition: "transient", kind: "network", message };
     }
     return { disposition: "permanent", kind: "unknown", message };

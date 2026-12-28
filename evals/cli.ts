@@ -4,6 +4,7 @@ import { HttpAgentClient } from "./adapters/http-agent-client.ts";
 import { HttpDesktopControl } from "./adapters/http-desktop-control.ts";
 import { loadPracticeFixtures, type DesktopAccess } from "./fixtures/schema.ts";
 import type { DesktopControl } from "./ports.ts";
+import { redactText } from "./redaction.ts";
 import { formatEvalReportJson } from "./runner/report.ts";
 import { runEvaluation } from "./runner/runner.ts";
 
@@ -45,7 +46,7 @@ async function main(): Promise<void> {
   await writeFile(file, formatEvalReportJson(report));
   for (const trial of report.trials) {
     console.log(
-      `${trial.fixtureId}#${trial.trialIndex} ${trial.verdict.toUpperCase()} expected=${trial.expectedStatus} actual=${trial.actualStatus}`,
+      `${trial.fixtureId}#${trial.trialIndex} ${trial.verdict.toUpperCase()} expected=${trial.expectedStatus} actual=${redactText(trial.actualStatus, secrets)}`,
     );
   }
   console.log(`report: ${file}`);

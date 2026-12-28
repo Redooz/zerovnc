@@ -48,6 +48,9 @@ export function validateSemanticAxisReporting(
   axisName: string,
   calibrationProvenance: CalibrationProvenance | undefined,
 ): void {
+  if (axisName.trim().length === 0) {
+    throw new Error("Axis name must be non-empty");
+  }
   if (MECHANICAL_AXES.has(axisName)) return;
   if (calibrationProvenance === undefined) {
     throw new Error(
@@ -104,9 +107,17 @@ export function serializeEvalReport(
   report: EvalReport,
   options?: { readonly extraAxes?: readonly ExtraAxisSpec[] },
 ): SerializedEvalReport {
-  if (report.preRegistration.emitsPassK && options?.extraAxes !== undefined) {
-    for (const extraAxis of options.extraAxes) {
+  const axes = summarizeByAxis(report.trials);
+  if (report.preRegistration.emitsPassK) {
+    const provenanceByAxis = new Map<string, CalibrationProvenance | undefined>();
+    for (const extraAxis of options?.extraAxes ?? []) {
       validateSemanticAxisReporting(extraAxis.name, extraAxis.provenance);
+      provenanceByAxis.set(extraAxis.name, extraAxis.provenance);
+    }
+    for (const summary of axes) {
+      if (!MECHANICAL_AXES.has(summary.axis)) {
+        validateSemanticAxisReporting(summary.axis, provenanceByAxis.get(summary.axis));
+      }
     }
   }
   return {
@@ -116,7 +127,7 @@ export function serializeEvalReport(
     preRegistration: report.preRegistration,
     warnings: report.warnings,
     counts: report.counts,
-    axes: summarizeByAxis(report.trials),
+    axes,
     tasks: report.tasks,
     segments: report.segments,
     trials: report.trials,

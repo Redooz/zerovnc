@@ -35,11 +35,19 @@ describe("HttpAgentClient contract", () => {
     mockFetch(() => new Response("nope", { status: 401 }));
     await expect(client.submit(submission)).rejects.toBeInstanceOf(EvalHttpError);
 
-    mockFetch(() => new Response("not-json", { status: 200 }));
-    await expect(client.submit(submission)).rejects.toMatchObject({
+    mockFetch(() => new Response("secret-token-xyz", { status: 200 }));
+    let invalidJsonError: unknown;
+    try {
+      await client.submit(submission);
+    } catch (error) {
+      invalidJsonError = error;
+    }
+    expect(invalidJsonError).toMatchObject({
       name: "EvalSchemaError",
       kind: "invalid_json",
+      message: "POST /tasks returned invalid JSON",
     });
+    expect(String(invalidJsonError)).not.toContain("secret-token-xyz");
 
     mockFetch(() => Response.json({ wrong: true }));
     await expect(client.submit(submission)).rejects.toBeInstanceOf(EvalSchemaError);
@@ -60,11 +68,19 @@ describe("HttpAgentClient contract", () => {
       status: 404,
     });
 
-    mockFetch(() => new Response("{bad", { status: 200 }));
-    await expect(client.poll("t1")).rejects.toMatchObject({
+    mockFetch(() => new Response("{bad-raw-secret", { status: 200 }));
+    let pollInvalidJsonError: unknown;
+    try {
+      await client.poll("t1");
+    } catch (error) {
+      pollInvalidJsonError = error;
+    }
+    expect(pollInvalidJsonError).toMatchObject({
       name: "EvalSchemaError",
       kind: "invalid_json",
+      message: "GET /tasks/{id} returned invalid JSON",
     });
+    expect(String(pollInvalidJsonError)).not.toContain("bad-raw-secret");
 
     mockFetch(() => Response.json({ status: "done" }));
     await expect(client.poll("t1")).rejects.toMatchObject({
@@ -84,16 +100,25 @@ describe("HttpAgentClient contract", () => {
     });
     expect(await client.health()).toEqual({ ok: true, learningEnabled: true });
 
-    mockFetch(() => Response.json({ learning_enabled: false }));
+    mockFetch(() => Response.json({ ok: true, learning_enabled: false }));
     expect(await client.health()).toEqual({ ok: true, learningEnabled: false });
 
-    mockFetch(() => Response.json({}));
+    mockFetch(() => Response.json({ ok: false, learningEnabled: false }));
+    expect(await client.health()).toEqual({ ok: false, learningEnabled: false });
+
+    mockFetch(() => Response.json({ ok: true }));
     expect(await client.health()).toEqual({ ok: true });
+
+    mockFetch(() => Response.json({ learning_enabled: false }));
+    await expect(client.health()).rejects.toMatchObject({ name: "EvalSchemaError", kind: "schema_mismatch" });
+
+    mockFetch(() => Response.json({}));
+    await expect(client.health()).rejects.toMatchObject({ name: "EvalSchemaError", kind: "schema_mismatch" });
 
     mockFetch(() => new Response("err", { status: 503 }));
     await expect(client.health()).rejects.toMatchObject({ name: "EvalHttpError", status: 503 });
 
-    mockFetch(() => Response.json({ learningEnabled: "yes" }));
+    mockFetch(() => Response.json({ ok: true, learningEnabled: "yes" }));
     await expect(client.health()).rejects.toMatchObject({ name: "EvalSchemaError", kind: "schema_mismatch" });
   });
 });

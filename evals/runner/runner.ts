@@ -1,3 +1,4 @@
+import type { TraceEvent } from "../../src/domain/execution/types.ts";
 import {
   extractSegment,
   toAgentSubmission,
@@ -6,6 +7,7 @@ import {
   type Segment,
 } from "../fixtures/schema.ts";
 import type { AppStateEvidence } from "../graders/app-state.ts";
+import { gradeExecution } from "../graders/execution.ts";
 import {
   TASK_TIMEOUT_MS,
   gradeRun,
@@ -16,6 +18,7 @@ import {
 import type { CheckResult, Verdict } from "../graders/result.ts";
 import type {
   AgentClient,
+  AgentHealth,
   DesktopControl,
   EvalTelemetryBundle,
   EvalTelemetrySink,
@@ -129,13 +132,19 @@ interface PollResult {
   readonly permanentPollError?: ClassifiedPollError;
 }
 
+interface ExecutedTrial {
+  readonly report: TrialReport;
+  readonly rawTaskId: string | null;
+}
+
 export async function runEvaluation(options: EvalOptions): Promise<EvalReport> {
   const plan = prepareRunPlan(options);
-  if (plan.mode === "reliability") await assertReliabilityIndependence(options);
+  const warnings = [...plan.warnings];
+  if (plan.mode === "reliability") await assertReliabilityIndependence(options, warnings);
   const timing = resolveTiming(options);
   const schedule = buildTrialSchedule(options.fixtures, plan.profile.n, plan.trialOrder);
-  const trials = await executeTrials(schedule, options, plan, timing);
-  return buildEvalReport(options, plan, trials);
+  const trials = await executeTrials(schedule, options, plan, timing, warnings);
+  return buildEvalReport(options, plan, trials, warnings);
 }
 
 function resolveTiming(options: EvalOptions): Timing {
@@ -148,6 +157,15 @@ function resolveTiming(options: EvalOptions): Timing {
 }
 
 function prepareRunPlan(options: EvalOptions): RunPlan {
+  const seenIds = new Set<string>();
+  for (const loaded of options.fixtures) {
+    const id = loaded.fixture.id;
+    if (seenIds.has(id)) {
+      throw new Error(`Duplicate fixture id "${id}" in evaluation input`);
+    }
+    seenIds.add(id);
+  }
+
   const mode: EvalMode = options.mode ?? "reliability";
   const trialOrder: TrialOrder = options.trialOrder ?? "sequential";
   const warnings: string[] = [];
@@ -230,14 +248,26 @@ function validateTargetPassK(targetPassK: number): void {
   }
 }
 
-async function assertReliabilityIndependence(options: EvalOptions): Promise<void> {
-  if (options.env?.LEARNING_ENABLED === "true") {
-    throw new Error('reliability mode refuses to run with LEARNING_ENABLED=true; use mode "learning"');
+async function assertReliabilityIndependence(options: EvalOptions, warnings: string[]): Promise<void> {
+  const learningEnv = options.env?.LEARNING_ENABLED?.trim().toLowerCase() ?? "";
+  if (learningEnv === "true" || learningEnv === "1") {
+    throw new Error('reliability mode refuses to run with LEARNING_ENABLED=true (or 1); use mode "learning"');
   }
   if (options.agent.health !== undefined) {
-    const health = await options.agent.health({ timeoutMs: options.deadlineMs ?? CHALLENGE_TASK_LIMIT_MS });
+    let health: AgentHealth;
+    try {
+      health = await options.agent.health({ timeoutMs: options.deadlineMs ?? CHALLENGE_TASK_LIMIT_MS });
+    } catch (error) {
+      throw new Error(`agent health check failed: ${redactText(describe(error), options.secrets)}`);
+    }
+    if (!health.ok) {
+      throw new Error("reliability mode refuses to run against an unhealthy agent (/health ok=false)");
+    }
     if (health.learningEnabled === true) {
       throw new Error('reliability mode refuses to run while agent reports learningEnabled=true; use mode "learning"');
+    }
+    if (health.learningEnabled === undefined) {
+      warnings.push("agent /health did not report learningEnabled; learning state could not be verified");
     }
   }
 }
@@ -269,17 +299,18 @@ async function executeTrials(
   options: EvalOptions,
   plan: RunPlan,
   timing: Timing,
+  warnings: string[],
 ): Promise<TrialReport[]> {
   const trials: TrialReport[] = [];
   for (const item of schedule) {
-    const report = await runOneTrial(item, options, timing);
-    await emitTrialTelemetry(report, options, plan);
+    const { report, rawTaskId } = await runOneTrial(item, options, timing);
+    await emitTrialTelemetry(report, rawTaskId, options, plan, warnings);
     trials.push(report);
   }
   return trials;
 }
 
-async function runOneTrial(item: ScheduledTrial, options: EvalOptions, timing: Timing): Promise<TrialReport> {
+async function runOneTrial(item: ScheduledTrial, options: EvalOptions, timing: Timing): Promise<ExecutedTrial> {
   const { loaded, trialIndex } = item;
   const { fixture } = loaded;
   const segment = extractSegment(fixture);
@@ -297,29 +328,40 @@ async function runOneTrial(item: ScheduledTrial, options: EvalOptions, timing: T
         resetFailed: true,
         resetError: redactedReason,
       };
+      const checks: CheckResult[] = [
+        { name: "status", outcome: "not_evaluated", detail: "not run: desktop reset failed" },
+        { name: "app_state", outcome: "not_evaluated", detail: "not run: desktop reset failed" },
+        { name: "answer", outcome: "not_evaluated", detail: "not run: desktop reset failed" },
+        { name: "reason_keys", outcome: "not_evaluated", detail: "not run: desktop reset failed" },
+        { name: "secrets", outcome: "not_evaluated", detail: "not run: desktop reset failed" },
+        gradeExecution(execution, options.secrets),
+      ];
       return {
-        fixtureId: fixture.id,
-        trialIndex,
-        segment,
-        file: loaded.file,
-        taskId: null,
-        expectedStatus: fixture.expected_status,
-        actualStatus: "not_run",
-        elapsedMs: execution.elapsedMs,
-        timedOut: false,
-        verdict: "not_evaluated",
-        checks: [{ name: "execution", outcome: "not_evaluated", detail: `desktop reset failed: ${redactedReason}` }],
-        summary: "",
-        pollErrors: [],
-        resetError: redactedReason,
+        report: {
+          fixtureId: fixture.id,
+          trialIndex,
+          segment,
+          file: loaded.file,
+          taskId: null,
+          expectedStatus: fixture.expected_status,
+          actualStatus: "not_run",
+          elapsedMs: execution.elapsedMs,
+          timedOut: false,
+          verdict: "not_evaluated",
+          checks,
+          summary: "",
+          pollErrors: [],
+          resetError: redactedReason,
+        },
+        rawTaskId: null,
       };
     }
   }
 
   const started = timing.now();
-  let taskId: string;
+  let rawTaskId: string;
   try {
-    taskId = await options.agent.submit(toAgentSubmission(fixture, options.access));
+    rawTaskId = await options.agent.submit(toAgentSubmission(fixture, options.access));
   } catch (error) {
     const submitError = redactText(describe(error), options.secrets);
     const execution: ExecutionEvidence = {
@@ -329,25 +371,37 @@ async function runOneTrial(item: ScheduledTrial, options: EvalOptions, timing: T
       submitFailed: true,
       submitError,
     };
-    return buildGradedTrialReport({
-      loaded,
-      trialIndex,
-      segment,
-      taskId: null,
-      outcome: { status: "not_accepted", summary: submitError },
-      evidence: { kind: "unavailable", reason: "task was not accepted" },
-      execution,
-      pollErrors: [],
-      secrets: options.secrets,
-    });
+    return {
+      report: buildGradedTrialReport({
+        loaded,
+        trialIndex,
+        segment,
+        taskId: null,
+        outcome: { status: "not_accepted", summary: submitError },
+        evidence: { kind: "unavailable", reason: "task was not accepted" },
+        execution,
+        pollErrors: [],
+        secrets: options.secrets,
+      }),
+      rawTaskId: null,
+    };
   }
 
-  const polled = await pollUntilTerminal(options.agent, taskId, started, timing, options.secrets);
+  const polled = await pollUntilTerminal(options.agent, rawTaskId, started, timing, options.secrets);
   const elapsedMs = timing.now() - started;
-  const evidence: AppStateEvidence =
-    options.desktop === null
-      ? { kind: "unavailable", reason: "no desktop checker configured" }
-      : await options.desktop.check(loaded.raw);
+  let evidence: AppStateEvidence;
+  if (options.desktop === null) {
+    evidence = { kind: "unavailable", reason: "no desktop checker configured" };
+  } else {
+    try {
+      evidence = await options.desktop.check(loaded.raw);
+    } catch (error) {
+      evidence = {
+        kind: "unavailable",
+        reason: `desktop check failed: ${redactText(describe(error), options.secrets)}`,
+      };
+    }
+  }
 
   const transientCount = polled.pollErrors.filter((entry) => entry.disposition === "transient").length;
   const execution: ExecutionEvidence = {
@@ -369,17 +423,20 @@ async function runOneTrial(item: ScheduledTrial, options: EvalOptions, timing: T
   };
 
   const outcome: AgentOutcome = polled.outcome ?? { status: "timed_out", summary: "" };
-  return buildGradedTrialReport({
-    loaded,
-    trialIndex,
-    segment,
-    taskId,
-    outcome,
-    evidence,
-    execution,
-    pollErrors: polled.pollErrors,
-    secrets: options.secrets,
-  });
+  return {
+    report: buildGradedTrialReport({
+      loaded,
+      trialIndex,
+      segment,
+      taskId: rawTaskId,
+      outcome,
+      evidence,
+      execution,
+      pollErrors: polled.pollErrors,
+      secrets: options.secrets,
+    }),
+    rawTaskId,
+  };
 }
 
 async function pollUntilTerminal(
@@ -410,11 +467,11 @@ async function pollUntilTerminal(
         };
       }
     }
+    if (current !== null && current.status !== "in_progress") {
+      return { outcome: current, timedOut: timing.now() - started > timing.deadlineMs, pollErrors };
+    }
     if (timing.now() - started >= timing.deadlineMs) {
       return { outcome: null, timedOut: true, pollErrors };
-    }
-    if (current !== null && current.status !== "in_progress") {
-      return { outcome: current, timedOut: false, pollErrors };
     }
     const remaining = timing.deadlineMs - (timing.now() - started);
     await timing.sleep(Math.min(timing.pollIntervalMs, Math.max(0, remaining)));
@@ -446,9 +503,9 @@ function buildGradedTrialReport(input: GradedTrialInput): TrialReport {
     trialIndex: input.trialIndex,
     segment: input.segment,
     file: input.loaded.file,
-    taskId: input.taskId,
+    taskId: input.taskId === null ? null : redactText(input.taskId, input.secrets),
     expectedStatus: input.loaded.fixture.expected_status,
-    actualStatus: input.outcome.status,
+    actualStatus: redactText(input.outcome.status, input.secrets),
     elapsedMs: input.execution.elapsedMs,
     timedOut: input.execution.timedOut,
     verdict: graded.verdict,
@@ -463,14 +520,22 @@ function buildGradedTrialReport(input: GradedTrialInput): TrialReport {
 
 async function emitTrialTelemetry(
   report: TrialReport,
+  rawTaskId: string | null,
   options: EvalOptions,
   plan: RunPlan,
+  warnings: string[],
 ): Promise<void> {
   if (options.telemetrySink === undefined) return;
-  const rawTraces =
-    report.taskId !== null && options.traceSource !== undefined
-      ? await options.traceSource.readByTaskId(report.taskId)
-      : [];
+  let rawTraces: readonly TraceEvent[] = [];
+  if (rawTaskId !== null && options.traceSource !== undefined) {
+    try {
+      rawTraces = await options.traceSource.readByTaskId(rawTaskId);
+    } catch (error) {
+      warnings.push(
+        `trace read failed for ${report.fixtureId}#${report.trialIndex}: ${redactText(describe(error), options.secrets)}`,
+      );
+    }
+  }
   const bundle: EvalTelemetryBundle = {
     evalRunId: plan.evalRunId,
     fixtureId: report.fixtureId,
@@ -500,13 +565,20 @@ async function emitTrialTelemetry(
       options.secrets,
     ),
   };
-  await options.telemetrySink.recordTrial(bundle);
+  try {
+    await options.telemetrySink.recordTrial(bundle);
+  } catch (error) {
+    warnings.push(
+      `telemetry write failed for ${report.fixtureId}#${report.trialIndex}: ${redactText(describe(error), options.secrets)}`,
+    );
+  }
 }
 
 function buildEvalReport(
   options: EvalOptions,
   plan: RunPlan,
   trials: readonly TrialReport[],
+  warnings: readonly string[],
 ): EvalReport {
   const counts: Record<Verdict, number> = { pass: 0, fail: 0, not_evaluated: 0 };
   const verdictsByFixture = new Map<string, Verdict[]>();
@@ -531,7 +603,7 @@ function buildEvalReport(
     generatedAt: new Date().toISOString(),
     mode: plan.mode,
     preRegistration: plan.preRegistration,
-    warnings: plan.warnings,
+    warnings,
     counts,
     trials,
     tasks,

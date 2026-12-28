@@ -7,7 +7,7 @@ import { EvalHttpError, EvalSchemaError } from "../runner/poll-errors.ts";
 const TaskAcceptedSchema = z.object({ task_id: z.string().min(1) });
 const TaskStatusSchema = z.object({ status: z.string(), summary: z.string() });
 const HealthResponseSchema = z.object({
-  ok: z.boolean().optional(),
+  ok: z.boolean(),
   learningEnabled: z.boolean().optional(),
   learning_enabled: z.boolean().optional(),
 });
@@ -15,9 +15,8 @@ const HealthResponseSchema = z.object({
 async function readJsonBody(response: Response, endpoint: string): Promise<unknown> {
   try {
     return await response.json();
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new EvalSchemaError("invalid_json", `${endpoint} returned invalid JSON: ${detail}`);
+  } catch {
+    throw new EvalSchemaError("invalid_json", `${endpoint} returned invalid JSON`);
   }
 }
 
@@ -74,7 +73,7 @@ export class HttpAgentClient implements AgentClient {
     }
     const learningEnabled = parsed.data.learningEnabled ?? parsed.data.learning_enabled;
     return {
-      ok: parsed.data.ok ?? true,
+      ok: parsed.data.ok,
       ...(learningEnabled === undefined ? {} : { learningEnabled }),
     };
   }
