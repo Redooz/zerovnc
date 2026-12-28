@@ -6,6 +6,7 @@ export function gradeStatus(expected: string, actual: string): CheckResult {
   return {
     name: "status",
     outcome,
+    falseSuccess,
     detail: falseSuccess
       ? `expected ${expected}, got done (false success)`
       : `expected ${expected}, got ${actual}`,

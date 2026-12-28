@@ -4,6 +4,7 @@ export interface CheckResult {
   readonly name: string;
   readonly outcome: CheckOutcome;
   readonly detail: string;
+  readonly falseSuccess?: boolean;
 }
 
 export type Verdict = "pass" | "fail" | "not_evaluated";

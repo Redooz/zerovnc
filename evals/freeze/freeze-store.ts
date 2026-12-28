@@ -55,6 +55,44 @@ export interface HoldoutMarker {
   readonly runId: string;
 }
 
+function serializeObject(value: object, seen: WeakSet<object>): string {
+  if (Array.isArray(value)) {
+    const items: string[] = [];
+    for (let i = 0; i < value.length; i++) {
+      items.push(canonicalSerialize(value[i], seen));
+    }
+    return `A:[${items.join(",")}]`;
+  }
+  if (value instanceof Date) {
+    if (!Number.isFinite(value.getTime())) {
+      throw new TypeError("Cannot canonically hash invalid Date");
+    }
+    return `D:${JSON.stringify(value.toISOString())}`;
+  }
+  if (value instanceof RegExp) {
+    return `R:${JSON.stringify(value.source)}:${JSON.stringify(value.flags)}`;
+  }
+  if (value instanceof Set) {
+    const items = [...value].map((item) => canonicalSerialize(item, seen)).sort();
+    return `T:[${items.join(",")}]`;
+  }
+  if (value instanceof Map) {
+    const entries = [...value.entries()]
+      .map(([k, v]) => `${canonicalSerialize(k, seen)}=>${canonicalSerialize(v, seen)}`)
+      .sort();
+    return `M:[${entries.join(",")}]`;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new TypeError(`Cannot canonically hash non-plain object: ${value.constructor?.name ?? "unknown"}`);
+  }
+  const record = value as Record<string, unknown>;
+  const entries = Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalSerialize(record[key], seen)}`);
+  return `O:{${entries.join(",")}}`;
+}
+
 function canonicalSerialize(value: unknown, seen: WeakSet<object>): string {
   if (value === null) return "null";
   switch (typeof value) {
@@ -78,41 +116,7 @@ function canonicalSerialize(value: unknown, seen: WeakSet<object>): string {
   }
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
-      const items: string[] = [];
-      for (let i = 0; i < value.length; i++) {
-        items.push(canonicalSerialize(value[i], seen));
-      }
-      return `A:[${items.join(",")}]`;
-    }
-    if (value instanceof Date) {
-      if (!Number.isFinite(value.getTime())) {
-        throw new TypeError("Cannot canonically hash invalid Date");
-      }
-      return `D:${JSON.stringify(value.toISOString())}`;
-    }
-    if (value instanceof RegExp) {
-      return `R:${JSON.stringify(value.source)}:${JSON.stringify(value.flags)}`;
-    }
-    if (value instanceof Set) {
-      const items = [...value].map((item) => canonicalSerialize(item, seen)).sort();
-      return `T:[${items.join(",")}]`;
-    }
-    if (value instanceof Map) {
-      const entries = [...value.entries()]
-        .map(([k, v]) => `${canonicalSerialize(k, seen)}=>${canonicalSerialize(v, seen)}`)
-        .sort();
-      return `M:[${entries.join(",")}]`;
-    }
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) {
-      throw new TypeError(`Cannot canonically hash non-plain object: ${value.constructor?.name ?? "unknown"}`);
-    }
-    const record = value as Record<string, unknown>;
-    const entries = Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalSerialize(record[key], seen)}`);
-    return `O:{${entries.join(",")}}`;
+    return serializeObject(value, seen);
   } finally {
     seen.delete(value);
   }
