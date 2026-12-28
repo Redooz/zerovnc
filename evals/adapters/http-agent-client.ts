@@ -15,8 +15,11 @@ const HealthResponseSchema = z.object({
 async function readJsonBody(response: Response, endpoint: string): Promise<unknown> {
   try {
     return await response.json();
-  } catch {
-    throw new EvalSchemaError("invalid_json", `${endpoint} returned invalid JSON`);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new EvalSchemaError("invalid_json", `${endpoint} returned invalid JSON`);
+    }
+    throw error;
   }
 }
 
@@ -71,7 +74,11 @@ export class HttpAgentClient implements AgentClient {
     if (!parsed.success) {
       throw new EvalSchemaError("schema_mismatch", "GET /health returned an unexpected body");
     }
-    const learningEnabled = parsed.data.learningEnabled ?? parsed.data.learning_enabled;
+    const { learningEnabled: camelLearning, learning_enabled: snakeLearning } = parsed.data;
+    if (camelLearning !== undefined && snakeLearning !== undefined && camelLearning !== snakeLearning) {
+      throw new EvalSchemaError("schema_mismatch", "GET /health returned conflicting learningEnabled flags");
+    }
+    const learningEnabled = camelLearning ?? snakeLearning;
     return {
       ok: parsed.data.ok,
       ...(learningEnabled === undefined ? {} : { learningEnabled }),

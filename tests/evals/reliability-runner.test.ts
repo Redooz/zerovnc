@@ -322,8 +322,45 @@ describe("reliability math", () => {
       emitPassK: true,
     });
     expect(boundaryHighVar.pass1).toBe(0.6);
-    expect(boundaryHighVar.passK).toBeCloseTo(0.1, 15);
+    expect(boundaryHighVar.passK).toBe(0.1);
     expect(boundaryHighVar.qualityTag).toBe("high_variance");
+
+    const exactNineOfTen = computeTaskReliability({
+      fixtureId: "exact-nine-of-ten",
+      segment: seg,
+      verdicts: [...Array.from({ length: 9 }, () => "pass" as const), "fail"],
+      profile: { k: 2, n: 10, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    expect(exactNineOfTen.passK).toBe(0.8);
+    expect(exactNineOfTen.qualityTag).toBe("reliable");
+
+    const exactFourOfSixK2 = computeTaskReliability({
+      fixtureId: "exact-4-6-k2",
+      segment: seg,
+      verdicts: ["pass", "pass", "pass", "pass", "fail", "fail"],
+      profile: { k: 2, n: 6, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    expect(exactFourOfSixK2.passK).toBe(0.4);
+
+    const exactFourOfSixK3 = computeTaskReliability({
+      fixtureId: "exact-4-6-k3",
+      segment: seg,
+      verdicts: ["pass", "pass", "pass", "pass", "fail", "fail"],
+      profile: { k: 3, n: 6, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    expect(exactFourOfSixK3.passK).toBe(0.2);
+
+    const exactElevenOfTwelve = computeTaskReliability({
+      fixtureId: "exact-11-12-k6",
+      segment: seg,
+      verdicts: [...Array.from({ length: 11 }, () => "pass" as const), "fail"],
+      profile: { k: 6, n: 12, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    expect(exactElevenOfTwelve.passK).toBe(0.5);
 
     const exactTarget = computeTaskReliability({
       fixtureId: "exact-target",
@@ -373,8 +410,36 @@ describe("reliability math", () => {
       profile: { k: 515, n: 1030, targetPassK: 0.8 },
       emitPassK: true,
     });
-    expect(largeOneFail.passK).toBeCloseTo(0.5, 10);
+    expect(largeOneFail.passK).toBe(0.5);
     expect(largeOneFail.qualityTag).toBe("high_variance");
+
+    const largeTwoFails = computeTaskReliability({
+      fixtureId: "large-two-fails",
+      segment: seg,
+      verdicts: [...Array.from({ length: 1028 }, () => "pass" as const), "fail", "fail"],
+      profile: { k: 515, n: 1030, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    expect(largeTwoFails.passK).toBe(257 / 1029);
+    expect(largeTwoFails.qualityTag).toBe("high_variance");
+
+    const hugeNonReducing = computeTaskReliability({
+      fixtureId: "huge-non-reducing",
+      segment: seg,
+      verdicts: [
+        ...Array.from({ length: 80 }, () => "pass" as const),
+        ...Array.from({ length: 20 }, () => "fail" as const),
+      ],
+      profile: { k: 30, n: 100, targetPassK: 0.8 },
+      emitPassK: true,
+    });
+    let expectedHuge = 1;
+    for (let i = 0; i < 30; i += 1) {
+      expectedHuge *= (80 - i) / (100 - i);
+    }
+    expect(hugeNonReducing.passK).toBeCloseTo(expectedHuge, 12);
+    expect(hugeNonReducing.passK).toBeGreaterThan(0);
+    expect(Number.isFinite(hugeNonReducing.passK)).toBe(true);
   });
 
   test("computeDistribution handles empty, odd, and even arrays", () => {
@@ -1070,6 +1135,37 @@ describe("runEvaluation coordinator (Seam 1)", () => {
         now: time.now,
       }),
     ).rejects.toThrow('Duplicate fixture id "DUP"');
+  });
+
+  test("uses a single clock read for terminal elapsedMs and timedOut at exact deadline", async () => {
+    let clock = 0;
+    let polled = false;
+    const now = () => {
+      const value = clock;
+      if (polled) clock += 1;
+      return value;
+    };
+    const report = await runEvaluation({
+      fixtures: [loaded("EXACT-DEADLINE")],
+      agent: {
+        submit: async () => "t-exact",
+        poll: async () => {
+          polled = true;
+          clock = 100;
+          return { status: "done", summary: "answer: 45" };
+        },
+      },
+      desktop: new RecordingDesktop(),
+      access: ACCESS,
+      secrets: [SECRET],
+      mode: "smoke",
+      deadlineMs: 100,
+      sleep: async () => {},
+      now,
+    });
+    expect(report.trials[0]?.timedOut).toBe(false);
+    expect(report.trials[0]?.elapsedMs).toBe(100);
+    expect(report.trials[0]?.verdict).toBe("pass");
   });
 });
 

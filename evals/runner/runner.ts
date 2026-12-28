@@ -128,6 +128,7 @@ interface ScheduledTrial {
 interface PollResult {
   readonly outcome: AgentOutcome | null;
   readonly timedOut: boolean;
+  readonly elapsedMs: number;
   readonly pollErrors: readonly ClassifiedPollError[];
   readonly permanentPollError?: ClassifiedPollError;
 }
@@ -388,7 +389,7 @@ async function runOneTrial(item: ScheduledTrial, options: EvalOptions, timing: T
   }
 
   const polled = await pollUntilTerminal(options.agent, rawTaskId, started, timing, options.secrets);
-  const elapsedMs = timing.now() - started;
+  const elapsedMs = polled.elapsedMs;
   let evidence: AppStateEvidence;
   if (options.desktop === null) {
     evidence = { kind: "unavailable", reason: "no desktop checker configured" };
@@ -448,9 +449,10 @@ async function pollUntilTerminal(
 ): Promise<PollResult> {
   const pollErrors: ClassifiedPollError[] = [];
   for (;;) {
-    const remainingBeforePoll = timing.deadlineMs - (timing.now() - started);
+    const elapsedBeforePoll = timing.now() - started;
+    const remainingBeforePoll = timing.deadlineMs - elapsedBeforePoll;
     if (remainingBeforePoll <= 0) {
-      return { outcome: null, timedOut: true, pollErrors };
+      return { outcome: null, timedOut: true, elapsedMs: elapsedBeforePoll, pollErrors };
     }
     let current: AgentOutcome | null = null;
     try {
@@ -462,18 +464,26 @@ async function pollUntilTerminal(
         return {
           outcome: { status: "poll_error", summary: classified.message },
           timedOut: false,
+          elapsedMs: timing.now() - started,
           pollErrors,
           permanentPollError: classified,
         };
       }
     }
     if (current !== null && current.status !== "in_progress") {
-      return { outcome: current, timedOut: timing.now() - started > timing.deadlineMs, pollErrors };
+      const elapsedMs = timing.now() - started;
+      return {
+        outcome: current,
+        timedOut: elapsedMs > timing.deadlineMs,
+        elapsedMs,
+        pollErrors,
+      };
     }
-    if (timing.now() - started >= timing.deadlineMs) {
-      return { outcome: null, timedOut: true, pollErrors };
+    const elapsedAfterPoll = timing.now() - started;
+    if (elapsedAfterPoll >= timing.deadlineMs) {
+      return { outcome: null, timedOut: true, elapsedMs: elapsedAfterPoll, pollErrors };
     }
-    const remaining = timing.deadlineMs - (timing.now() - started);
+    const remaining = timing.deadlineMs - elapsedAfterPoll;
     await timing.sleep(Math.min(timing.pollIntervalMs, Math.max(0, remaining)));
   }
 }

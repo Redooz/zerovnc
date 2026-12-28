@@ -88,6 +88,22 @@ describe("HttpAgentClient contract", () => {
       kind: "schema_mismatch",
     });
 
+    const timeoutErr = new DOMException("The operation timed out.", "TimeoutError");
+    mockFetch(() => {
+      const res = new Response("{}", { status: 200 });
+      res.json = () => Promise.reject(timeoutErr);
+      return res;
+    });
+    await expect(client.poll("t1")).rejects.toBe(timeoutErr);
+
+    const resetErr = new TypeError("ECONNRESET");
+    mockFetch(() => {
+      const res = new Response("{}", { status: 200 });
+      res.json = () => Promise.reject(resetErr);
+      return res;
+    });
+    await expect(client.poll("t1")).rejects.toBe(resetErr);
+
     await expect(client.poll("t1", { timeoutMs: 0 })).rejects.toThrow("request budget exhausted");
   });
 
@@ -120,6 +136,16 @@ describe("HttpAgentClient contract", () => {
 
     mockFetch(() => Response.json({ ok: true, learningEnabled: "yes" }));
     await expect(client.health()).rejects.toMatchObject({ name: "EvalSchemaError", kind: "schema_mismatch" });
+
+    mockFetch(() => Response.json({ ok: true, learningEnabled: false, learning_enabled: true }));
+    await expect(client.health()).rejects.toMatchObject({
+      name: "EvalSchemaError",
+      kind: "schema_mismatch",
+      message: "GET /health returned conflicting learningEnabled flags",
+    });
+
+    mockFetch(() => Response.json({ ok: true, learningEnabled: true, learning_enabled: true }));
+    expect(await client.health()).toEqual({ ok: true, learningEnabled: true });
   });
 });
 

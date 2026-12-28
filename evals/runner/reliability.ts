@@ -72,14 +72,35 @@ export function combinations(n: number, k: number): number {
   return Number(result);
 }
 
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
+function gcd(a: bigint, b: bigint): bigint {
+  let x = a;
+  let y = b;
+  while (y !== 0n) {
+    const r = x % y;
+    x = y;
+    y = r;
+  }
+  return x;
+}
+
 function computePassK(nPasses: number, nEvaluated: number, k: number): number {
   if (nPasses < k) return 0;
   if (nPasses === nEvaluated) return 1;
-  let p = 1;
+  let num = 1n;
+  let den = 1n;
   for (let i = 0; i < k; i += 1) {
-    p *= (nPasses - i) / (nEvaluated - i);
+    num *= BigInt(nPasses - i);
+    den *= BigInt(nEvaluated - i);
   }
-  return p;
+  const divisor = gcd(num, den);
+  num /= divisor;
+  den /= divisor;
+  if (den <= MAX_SAFE) return Number(num) / Number(den);
+  const shift = den.toString(2).length - num.toString(2).length + 64;
+  const scaled = (num << BigInt(shift)) / den;
+  return Number(scaled) * Math.pow(2, -shift);
 }
 
 export function computeTaskReliability(input: TaskReliabilityInput): TaskReliabilitySummary {
