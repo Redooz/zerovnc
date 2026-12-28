@@ -17,30 +17,38 @@ function replaceAllSecrets(text: string, known: readonly string[]): string {
   return text.replace(pattern, REDACTED);
 }
 
-function safeDecodeURIComponent(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return text;
+const MAX_URL_DECODE_PASSES = 4;
+
+function decodePercentSequences(text: string): string {
+  return text.replace(/(?:%[0-9a-fA-F]{2})+/g, (match) => {
+    try {
+      return decodeURIComponent(match);
+    } catch {
+      return match;
+    }
+  });
+}
+
+function urlContainsSecret(url: URL, known: readonly string[]): boolean {
+  const candidates = new Set<string>([url.href]);
+  let current = url.href;
+  for (let i = 0; i < MAX_URL_DECODE_PASSES; i++) {
+    const next = decodePercentSequences(current);
+    if (next === current) break;
+    candidates.add(next);
+    current = next;
   }
+  for (const view of [...candidates]) {
+    if (view.includes("+")) candidates.add(view.replaceAll("+", " "));
+  }
+  for (const view of candidates) {
+    if (known.some((secret) => view.includes(secret))) return true;
+  }
+  return false;
 }
 
 function redactUrl(url: URL, known: readonly string[]): string {
-  if (!url.href.startsWith(`${url.protocol}//`)) {
-    return replaceAllSecrets(safeDecodeURIComponent(url.href), known);
-  }
-  const hasAuth = url.username !== "" || url.password !== "";
-  const user = replaceAllSecrets(safeDecodeURIComponent(url.username), known);
-  const pass = replaceAllSecrets(safeDecodeURIComponent(url.password), known);
-  const auth = hasAuth ? `${user}${url.password !== "" ? `:${pass}` : ""}@` : "";
-  const host = replaceAllSecrets(url.host, known);
-  const pathname = replaceAllSecrets(safeDecodeURIComponent(url.pathname), known);
-  const search =
-    url.search.length > 0
-      ? `?${replaceAllSecrets(safeDecodeURIComponent(url.search.slice(1).replaceAll("+", " ")), known)}`
-      : "";
-  const hash = url.hash.length > 0 ? `#${replaceAllSecrets(safeDecodeURIComponent(url.hash.slice(1)), known)}` : "";
-  return `${url.protocol}//${auth}${host}${pathname}${search}${hash}`;
+  return urlContainsSecret(url, known) ? REDACTED : url.href;
 }
 
 function defineOwnDataProperty(target: object, key: string, value: unknown): void {

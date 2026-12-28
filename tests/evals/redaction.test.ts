@@ -156,45 +156,34 @@ describe("redactValue", () => {
     expect<unknown>(redactValue(new SharedArrayBuffer(4), ["secret-val"])).toBe(REDACTED);
   });
 
-  test("redacts URL to a string without percent-encoding the sentinel", () => {
-    const url = new URL("https://user:secret-val@example.com/path?token=secret-val");
-    const redacted = redactValue(url, ["secret-val"]);
-    expect<unknown>(redacted).toBe("https://user:[REDACTED]@example.com/path?token=[REDACTED]");
+  test("leaves URLs without secrets untouched as href strings", () => {
+    const url = new URL("https://example.com/public?page=1#top");
+    expect<unknown>(redactValue(url, ["secret-val"])).toBe("https://example.com/public?page=1#top");
   });
 
-  test("redacts percent-encoded and form-encoded URL components", () => {
-    const url = new URL(
-      "https://u%40ser:p%40ss%3Aword%2F1@secret.example.com/sec%20ret/file?a=my+secret&b=a%2Bb&c=a%2Fb%3Dc#sec%20ret",
-    );
-    const redacted = redactValue(url, [
-      "u@ser",
-      "p@ss:word/1",
-      "secret.example.com",
-      "sec ret",
-      "my secret",
-      "a+b",
-      "a/b=c",
-    ]);
-    expect<unknown>(redacted).toBe(
-      "https://[REDACTED]:[REDACTED]@[REDACTED]/[REDACTED]/file?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]#[REDACTED]",
-    );
+  test("redacts entire URL fail-closed when any raw, encoded, or cross-component view contains a secret", () => {
+    const cases: readonly [string, readonly string[]][] = [
+      ["https://user:secret-val@example.com/path", ["secret-val"]],
+      ["https://user:pass@example.com/", ["user:pass"]],
+      ["https://hooks.example.com/abc123", ["https://hooks.example.com/abc123"]],
+      ["https://example.com/cb?code=abc123", ["/cb?code=abc123"]],
+      ["https://example.com/p?k=v#frag", ["?k=v#frag"]],
+      ["https://u%40ser:pw@example.com/", ["u@ser"]],
+      ["https://u:p%40ss%3Aword%2F1@example.com/", ["p@ss:word/1"]],
+      ["https://example.com/?a=my+secret", ["my secret"]],
+      ["https://example.com/?token=foo+bar", ["foo+bar"]],
+      ["https://example.com/?token=a%20b", ["a%20b"]],
+      ["https://example.com/bad%ZZ/my%20secret", ["my secret"]],
+      ["https://example.com/bad%C3/caf%C3%A9", ["café"]],
+      ["https://u%2540ser@example.com/", ["u@ser"]],
+      ["mailto:user%20secret@example.com?x=%ZZ", ["user secret"]],
+      ["mailto:ops@example.com?subject=my+secret", ["my secret"]],
+      ["custom://my%20host/path", ["my host"]],
+    ];
 
-    const userColon = new URL("https://usr%3A1:my%20secret@example.com/");
-    expect<unknown>(redactValue(userColon, ["usr:1", "my secret"])).toBe("https://[REDACTED]:[REDACTED]@example.com/");
-
-    const userOnly = new URL("https://u%40ser@example.com/");
-    expect<unknown>(redactValue(userOnly, ["u@ser"])).toBe("https://[REDACTED]@example.com/");
-
-    const passOnly = new URL("https://:my%20secret@example.com/");
-    expect<unknown>(redactValue(passOnly, ["my secret"])).toBe("https://:[REDACTED]@example.com/");
-
-    const malformed = new URL("https://example.com/bad%ZZpath/secret-val");
-    expect<unknown>(redactValue(malformed, ["secret-val"])).toBe("https://example.com/bad%ZZpath/[REDACTED]");
-  });
-
-  test("redacts non-hierarchical URLs with percent-encoding", () => {
-    const mailto = new URL("mailto:user%20secret@example.com");
-    expect<unknown>(redactValue(mailto, ["user secret"])).toBe("mailto:[REDACTED]@example.com");
+    for (const [href, secrets] of cases) {
+      expect<unknown>(redactValue(new URL(href), secrets)).toBe(REDACTED);
+    }
   });
 
   test("redacts Map and Set keys, values, and cycles without mutating inputs", () => {
