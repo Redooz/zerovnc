@@ -1,0 +1,102 @@
+import { redactText } from "../redaction.ts";
+
+export class EvalHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "EvalHttpError";
+    this.status = status;
+  }
+}
+
+export type EvalSchemaErrorKind = "invalid_json" | "schema_mismatch";
+
+export class EvalSchemaError extends Error {
+  readonly kind: EvalSchemaErrorKind;
+
+  constructor(kind: EvalSchemaErrorKind, message: string) {
+    super(message);
+    this.name = "EvalSchemaError";
+    this.kind = kind;
+  }
+}
+
+export type PollErrorDisposition = "transient" | "permanent";
+
+export type PollErrorKind =
+  | "network"
+  | "timeout"
+  | "rate_limited"
+  | "server_error"
+  | "client_error"
+  | "invalid_json"
+  | "schema_mismatch"
+  | "unknown";
+
+export interface ClassifiedPollError {
+  readonly disposition: PollErrorDisposition;
+  readonly kind: PollErrorKind;
+  readonly status?: number;
+  readonly message: string;
+}
+
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+function extractErrorCode(error: Error): string | undefined {
+  if ("code" in error && typeof error.code === "string") return error.code;
+  if ("cause" in error && error.cause instanceof Error && "code" in error.cause && typeof error.cause.code === "string") {
+    return error.cause.code;
+  }
+  return undefined;
+}
+
+export function classifyPollError(error: unknown, secrets: readonly string[] = []): ClassifiedPollError {
+  if (error instanceof EvalHttpError) {
+    const message = redactText(error.message, secrets);
+    if (error.status === 429) {
+      return { disposition: "transient", kind: "rate_limited", status: error.status, message };
+    }
+    if (error.status >= 500 && error.status <= 599) {
+      return { disposition: "transient", kind: "server_error", status: error.status, message };
+    }
+    if (error.status >= 400 && error.status <= 499) {
+      return { disposition: "permanent", kind: "client_error", status: error.status, message };
+    }
+    return { disposition: "permanent", kind: "unknown", status: error.status, message };
+  }
+
+  if (error instanceof EvalSchemaError) {
+    return { disposition: "permanent", kind: error.kind, message: redactText(error.message, secrets) };
+  }
+
+  if (error instanceof SyntaxError) {
+    return { disposition: "permanent", kind: "invalid_json", message: redactText(error.message, secrets) };
+  }
+
+  if (error instanceof Error) {
+    const message = redactText(error.message, secrets);
+    if (error.name === "TimeoutError" || error.name === "AbortError") {
+      return { disposition: "transient", kind: "timeout", message };
+    }
+    const code = extractErrorCode(error);
+    if (error.name === "TypeError" || (code !== undefined && TRANSIENT_NETWORK_CODES.has(code))) {
+      return { disposition: "transient", kind: "network", message };
+    }
+    return { disposition: "permanent", kind: "unknown", message };
+  }
+
+  return { disposition: "permanent", kind: "unknown", message: redactText(String(error), secrets) };
+}

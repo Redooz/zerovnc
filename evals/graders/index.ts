@@ -1,11 +1,14 @@
-import type { PracticeFixture } from "../fixtures.ts";
-import type { AppStateEvidence } from "./app-state.ts";
-import { gradeAppState } from "./app-state.ts";
+import type { PracticeFixture } from "../fixtures/schema.ts";
 import { gradeAnswer } from "./answer.ts";
+import { gradeAppState, type AppStateEvidence } from "./app-state.ts";
+import { gradeExecution, type ExecutionEvidence } from "./execution.ts";
 import { gradeFailureReasons } from "./failure-reasons.ts";
+import { verdictOf, type CheckResult, type Verdict } from "./result.ts";
 import { gradeSecretLeak } from "./secrets.ts";
 import { gradeStatus } from "./status.ts";
-import { verdictOf, type CheckResult, type Verdict } from "./result.ts";
+
+export type { ExecutionEvidence, ExecutionPollError } from "./execution.ts";
+export { TASK_TIMEOUT_MS } from "./execution.ts";
 
 export interface AgentOutcome {
   readonly status: string;
@@ -22,13 +25,15 @@ export function gradeRun(
   outcome: AgentOutcome,
   evidence: AppStateEvidence,
   secrets: readonly string[],
+  execution: ExecutionEvidence,
 ): GradedRun {
   const checks: CheckResult[] = [
     gradeStatus(fixture.expected_status, outcome.status),
-    gradeAppState(evidence),
+    gradeAppState(evidence, secrets),
     gradeAnswer(fixture.expected_answer, outcome.summary),
     gradeFailureReasons(fixture.reason_keys, outcome.summary),
     gradeSecretLeak(outcome.summary, secrets),
+    gradeExecution(execution, secrets),
   ];
   return { verdict: verdictOf(checks), checks };
 }

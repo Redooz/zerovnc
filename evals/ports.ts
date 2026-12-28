@@ -1,21 +1,31 @@
 import type { TraceEvent } from "../src/domain/execution/types.ts";
-import type { AgentSubmission } from "./fixtures.ts";
-import type { Segment } from "./fixtures/schema.ts";
-import type { AgentOutcome } from "./graders/index.ts";
+import type { AgentSubmission, Segment } from "./fixtures/schema.ts";
 import type { AppStateEvidence } from "./graders/app-state.ts";
+import type { AgentOutcome } from "./graders/index.ts";
 import type { CheckOutcome } from "./graders/result.ts";
 
 export interface RequestBudget {
   readonly timeoutMs: number;
 }
 
+export interface AgentHealth {
+  readonly ok: boolean;
+  readonly learningEnabled?: boolean;
+}
+
 export interface AgentClient {
   submit(submission: AgentSubmission, budget?: RequestBudget): Promise<string>;
   poll(taskId: string, budget?: RequestBudget): Promise<AgentOutcome>;
+  health?(budget?: RequestBudget): Promise<AgentHealth>;
+}
+
+export interface DesktopResetOptions {
+  readonly locale?: "es_ES" | "en_US";
+  readonly app?: string;
 }
 
 export interface DesktopControl {
-  reset(): Promise<void>;
+  reset(options?: DesktopResetOptions): Promise<void>;
   check(practice: unknown): Promise<AppStateEvidence>;
 }
 

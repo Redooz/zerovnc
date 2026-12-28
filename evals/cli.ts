@@ -2,9 +2,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { HttpAgentClient } from "./adapters/http-agent-client.ts";
 import { HttpDesktopControl } from "./adapters/http-desktop-control.ts";
-import { loadPracticeFixtures } from "./fixtures.ts";
+import { loadPracticeFixtures, type DesktopAccess } from "./fixtures/schema.ts";
 import type { DesktopControl } from "./ports.ts";
-import { runEvaluation, type DesktopAccess } from "./runner.ts";
+import { formatEvalReportJson } from "./runner/report.ts";
+import { runEvaluation } from "./runner/runner.ts";
 
 function requireEnv(env: Record<string, string | undefined>, name: string): string {
   const value = env[name];
@@ -16,7 +17,7 @@ function requireEnv(env: Record<string, string | undefined>, name: string): stri
 
 async function main(): Promise<void> {
   const env = process.env;
-  const fixturesDir = resolve(env.EVAL_FIXTURES_DIR ?? "../frontier-reto-1/pruebas");
+  const fixturesDir = resolve(env.EVAL_FIXTURES_DIR ?? "./evals/fixtures/examples");
   const reportDir = resolve(env.EVAL_REPORT_DIR ?? "./reports");
   const agentUrl = requireEnv(env, "EVAL_AGENT_URL");
   const agentToken = requireEnv(env, "EVAL_AGENT_TOKEN");
@@ -36,16 +37,19 @@ async function main(): Promise<void> {
     desktop,
     access,
     secrets,
+    env,
   });
 
   await mkdir(reportDir, { recursive: true });
   const file = join(reportDir, `eval-${report.generatedAt.replace(/[:.]/g, "-")}.json`);
-  await writeFile(file, JSON.stringify(report, null, 2));
-  for (const run of report.runs) {
-    console.log(`${run.id} ${run.verdict.toUpperCase()} expected=${run.expectedStatus} actual=${run.actualStatus}`);
+  await writeFile(file, formatEvalReportJson(report));
+  for (const trial of report.trials) {
+    console.log(
+      `${trial.fixtureId}#${trial.trialIndex} ${trial.verdict.toUpperCase()} expected=${trial.expectedStatus} actual=${trial.actualStatus}`,
+    );
   }
   console.log(`report: ${file}`);
-  process.exit(report.counts.pass === report.runs.length ? 0 : 1);
+  process.exit(report.counts.pass === report.trials.length ? 0 : 1);
 }
 
 if (import.meta.main) {
