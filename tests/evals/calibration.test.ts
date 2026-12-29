@@ -326,8 +326,27 @@ describe("validateSplits", () => {
       }),
     ).toThrow(/must be non-empty/);
     expect(() =>
-      validateSplits(config, { ...base, frozenVersions: { ...base.frozenVersions, rubricVersion: "rubric-v2" } }),
-    ).toThrow(/Frozen version drift/);
+      validateSplits(config, {
+        ...base,
+        trials: base.trials.map((t) => (t.split === "calibration" ? { ...t, split: "rubric_dev" as const } : t)),
+      }),
+    ).toThrow(/must be non-empty/);
+    expect(() =>
+      validateSplits(config, {
+        ...base,
+        trials: base.trials.map((t) => (t.split === "rubric_dev" ? { ...t, split: "calibration" as const } : t)),
+      }),
+    ).toThrow(/must be non-empty/);
+    for (const drift of [
+      { rubricVersion: "rubric-v2" },
+      { graderModel: "other/model" },
+      { extractionVersion: "extract-v2" },
+      { scoreMatrixVersion: "matrix-v2" },
+    ]) {
+      expect(() =>
+        validateSplits(config, { ...base, frozenVersions: { ...base.frozenVersions, ...drift } }),
+      ).toThrow(/Frozen version drift/);
+    }
     expect(() => validateSplits(config, { ...base, configRunId: "other-run" })).toThrow(/configRunId/);
     expect(() =>
       validateSplits(config, {
@@ -374,8 +393,30 @@ describe("metrics & segment safety", () => {
       recall: 1,
       errorCost: 0,
     });
+    expect(computeConfusion(trials, 0.5, { falsePositiveCost: 2, falseNegativeCost: 5 }, 0.4)).toEqual({
+      tp: 2,
+      fp: 0,
+      tn: 2,
+      fn: 0,
+      precision: 1,
+      recall: 1,
+      errorCost: 0,
+    });
+    expect(computeConfusion(trials, 0.5, { falsePositiveCost: 2, falseNegativeCost: 5 }, 0.41)).toEqual({
+      tp: 1,
+      fp: 0,
+      tn: 2,
+      fn: 1,
+      precision: 1,
+      recall: 0.5,
+      errorCost: 5,
+    });
+    expect(computeConfusion(trials, 0, BASE_BARS, 0).tp).toBe(2);
+    expect(computeConfusion(trials, 1, BASE_BARS, 1).tp).toBe(0);
     expect(() => computeConfusion(trials, 1.2, BASE_BARS)).toThrow(/Invalid threshold/);
+    expect(() => computeConfusion(trials, -0.01, BASE_BARS)).toThrow(/Invalid threshold/);
     expect(() => computeConfusion(trials, 0.5, BASE_BARS, -0.1)).toThrow(/Invalid threshold/);
+    expect(() => computeConfusion(trials, 0.5, BASE_BARS, Number.NaN)).toThrow(/Invalid threshold/);
     expect(computeConfusion(trials, 1.0, { falsePositiveCost: 1, falseNegativeCost: 3 }).precision).toBeNull();
     expect(
       computeConfusion([makeTrial({ id: "n1", split: "held_out", label: false, probability: 0.1 })], 0.5, BASE_BARS)
@@ -455,14 +496,69 @@ describe("agreement stage", () => {
     expect(haltedOverall.reasons).toEqual(["overall agreement gap 0.5000 exceeds max 0.1"]);
 
     const noNegatives = evaluateAgreement(config, [makeTrial({ id: "p", split: "rubric_dev", label: true })], []);
+    expect(noNegatives.interExpertCeiling).toBeNull();
+    expect(noNegatives.overallGap).toBeNull();
     expect(noNegatives.falsePositiveRate).toBeNull();
     expect(noNegatives.passed).toBe(false);
+    expect(noNegatives.reasons).toContain("inter-expert ceiling cannot be measured (0 double-labelled trials)");
     expect(noNegatives.reasons).toContain("false-positive divergence unmeasurable (no negative rubric_dev trials)");
 
     const noPositives = evaluateAgreement(config, [makeTrial({ id: "n", split: "rubric_dev", label: false })], []);
     expect(noPositives.falseNegativeRate).toBeNull();
     expect(noPositives.passed).toBe(false);
     expect(noPositives.reasons).toContain("false-negative divergence unmeasurable (no positive rubric_dev trials)");
+
+    const boundaryConfig = makeConfig({
+      preRegisteredBars: {
+        ...BASE_BARS,
+        maxOverallAgreementDivergence: 0.25,
+        maxFalsePositiveDivergence: 0.5,
+        maxFalseNegativeDivergence: 0.5,
+      },
+    });
+    const boundaryTrials: LabelledTrial[] = [
+      makeTrial({ id: "b1", split: "rubric_dev", label: true, probability: 0.5 }),
+      makeTrial({ id: "b2", split: "rubric_dev", label: true, probability: 0.49 }),
+      makeTrial({ id: "b3", split: "rubric_dev", label: false, probability: 0.5 }),
+      makeTrial({ id: "b4", split: "rubric_dev", label: false, probability: 0.1 }),
+    ];
+    const boundaryDouble: LabelledTrial[] = [
+      makeTrial({ id: "bd1", split: "rubric_dev", label: true, secondaryLabel: true }),
+      makeTrial({ id: "bd2", split: "rubric_dev", label: true, secondaryLabel: true }),
+      makeTrial({ id: "bd3", split: "rubric_dev", label: true, secondaryLabel: true }),
+      makeTrial({ id: "bd4", split: "rubric_dev", label: true, secondaryLabel: false }),
+    ];
+    const exactBoundary = evaluateAgreement(boundaryConfig, boundaryTrials, boundaryDouble, 0.5);
+    expect(exactBoundary.interExpertCeiling).toBe(0.75);
+    expect(exactBoundary.overallAgreement).toBe(0.5);
+    expect(exactBoundary.overallGap).toBeCloseTo(0.25, 6);
+    expect(exactBoundary.falsePositiveRate).toBeCloseTo(0.5, 6);
+    expect(exactBoundary.falseNegativeRate).toBeCloseTo(0.5, 6);
+    expect(exactBoundary.passed).toBe(true);
+    expect(exactBoundary.disagreements.map((d) => d.direction)).toEqual(["false_negative", "false_positive"]);
+  });
+
+  it("fails closed with halted_agreement when secondaryLabel exists only on held_out", () => {
+    withTempDir((dir) => {
+      const markerPath = join(dir, "holdout-only-dl.marker.json");
+      const config = makeConfig();
+      const base = buildWellBehavedDataset(config);
+      const heldOutOnlyDouble: ScoredDataset = {
+        ...base,
+        trials: base.trials.map((trial) => ({
+          ...trial,
+          secondaryLabel: trial.split === "held_out" ? trial.label : undefined,
+        })),
+      };
+      const report = runCalibration({ config, dataset: heldOutOnlyDouble, markerPath });
+      expect(report.status).toBe("halted_agreement");
+      expect(report.agreement.doubleLabelledCount).toBe(0);
+      expect(report.agreement.interExpertCeiling).toBeNull();
+      expect(report.agreement.overallGap).toBeNull();
+      expect(report.agreement.reasons).toContain("inter-expert ceiling cannot be measured (0 double-labelled trials)");
+      expect(report.holdout).toBeNull();
+      expect(existsSync(markerPath)).toBe(false);
+    });
   });
 
   it("excludes held_out secondaryLabel from Stage B ceiling and halts before holdout marker creation", () => {
@@ -533,6 +629,126 @@ describe("group-stratified k-fold stage", () => {
         "sessionId",
       ),
     ).toThrow(/has .* positives and 0 negatives/);
+
+    for (const badK of [0, -1, 1.5, Number.NaN]) {
+      expect(() => buildStratifiedFolds(grouped, badK, "sessionId")).toThrow(/Invalid kFolds/);
+    }
+
+    const exactGroupFolds = buildStratifiedFolds(
+      [
+        makeTrial({ id: "e1", screenId: "scr1", split: "calibration", label: true }),
+        makeTrial({ id: "e2", screenId: "scr1", split: "calibration", label: false }),
+        makeTrial({ id: "e3", screenId: "scr2", split: "calibration", label: true }),
+        makeTrial({ id: "e4", screenId: "scr2", split: "calibration", label: false }),
+      ],
+      2,
+      "screenId",
+    );
+    expect(exactGroupFolds.map((f) => f.length)).toEqual([2, 2]);
+
+    const skewedTrials: LabelledTrial[] = [
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeTrial({ id: `bp-${i}`, sessionId: "big-pos", split: "calibration", label: true }),
+      ),
+      makeTrial({ id: "sp-1", sessionId: "small-pos-1", split: "calibration", label: true }),
+      makeTrial({ id: "sp-2", sessionId: "small-pos-2", split: "calibration", label: true }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeTrial({ id: `bn-${i}`, sessionId: "big-neg", split: "calibration", label: false }),
+      ),
+      makeTrial({ id: "sn-1", sessionId: "small-neg-1", split: "calibration", label: false }),
+      makeTrial({ id: "sn-2", sessionId: "small-neg-2", split: "calibration", label: false }),
+    ];
+    const balancedFolds = buildStratifiedFolds(skewedTrials, 3, "sessionId");
+    const sizes = balancedFolds.map((f) => f.length).sort((a, b) => a - b);
+    expect(sizes).toEqual([2, 7, 7]);
+  });
+
+  it("ranks 1e308 costs without Infinity ties and picks joint (threshold, minMargin) pairs instead of decoupled medians", () => {
+    const hugeCostConfig = makeConfig({
+      dataset: { ...makeConfig().dataset, kFolds: 3 },
+      preRegisteredBars: {
+        ...BASE_BARS,
+        minPrecision: 0.5,
+        minRecall: 0.5,
+        falsePositiveCost: 1e308,
+        falseNegativeCost: 1e308,
+      },
+    });
+    // At 0.5: 4 FN (4e308 -> Infinity); at 0.2: 2 FP (2e308 -> Infinity); scaled cost picks 0.2 cleanly.
+    const fourVsTwo = runStratifiedKFold(
+      hugeCostConfig,
+      [
+        makeTrial({ id: "p1", split: "calibration", label: true, probability: 0.4 }),
+        makeTrial({ id: "p2", split: "calibration", label: true, probability: 0.4 }),
+        makeTrial({ id: "p3", split: "calibration", label: true, probability: 0.4 }),
+        makeTrial({ id: "p4", split: "calibration", label: true, probability: 0.4 }),
+        makeTrial({ id: "p5", split: "calibration", label: true, probability: 0.4 }),
+        makeTrial({ id: "p6", split: "calibration", label: true, probability: 0.4 }),
+        makeTrial({ id: "p7", split: "calibration", label: true, probability: 0.9 }),
+        makeTrial({ id: "p8", split: "calibration", label: true, probability: 0.9 }),
+        makeTrial({ id: "p9", split: "calibration", label: true, probability: 0.9 }),
+        makeTrial({ id: "p10", split: "calibration", label: true, probability: 0.9 }),
+        makeTrial({ id: "p11", split: "calibration", label: true, probability: 0.9 }),
+        makeTrial({ id: "p12", split: "calibration", label: true, probability: 0.9 }),
+        makeTrial({ id: "n1", split: "calibration", label: false, probability: 0.25 }),
+        makeTrial({ id: "n2", split: "calibration", label: false, probability: 0.25 }),
+        makeTrial({ id: "n3", split: "calibration", label: false, probability: 0.25 }),
+        makeTrial({ id: "n4", split: "calibration", label: false, probability: 0.1 }),
+        makeTrial({ id: "n5", split: "calibration", label: false, probability: 0.1 }),
+        makeTrial({ id: "n6", split: "calibration", label: false, probability: 0.1 }),
+        makeTrial({ id: "n7", split: "calibration", label: false, probability: 0.1 }),
+        makeTrial({ id: "n8", split: "calibration", label: false, probability: 0.1 }),
+        makeTrial({ id: "n9", split: "calibration", label: false, probability: 0.1 }),
+      ],
+      [0.2, 0.5],
+    );
+    expect(fourVsTwo.selectedThreshold).toBe(0.2);
+
+    // 2D L1 fallback test: neither fold pair passes full calibration; avoid emitting decoupled median (0.45, 0.2).
+    const jointConfig = makeConfig({
+      gate: "grounding",
+      dataset: { ...makeConfig().dataset, kFolds: 3 },
+      preRegisteredBars: { ...BASE_BARS, minPrecision: 1, minRecall: 1 },
+    });
+    const jointTrials: LabelledTrial[] = [
+      makeTrial({ id: "p0", split: "calibration", label: true, probability: 0.4, margin: 0.4 }),
+      makeTrial({ id: "p1", split: "calibration", label: true, probability: 0.9, margin: 0.9 }),
+      makeTrial({ id: "p2", split: "calibration", label: true, probability: 0.9, margin: 0.9 }),
+      makeTrial({ id: "n0", split: "calibration", label: false, probability: 0.1, margin: 0.1 }),
+      makeTrial({ id: "n1", split: "calibration", label: false, probability: 0.1, margin: 0.1 }),
+      makeTrial({ id: "n2", split: "calibration", label: false, probability: 0.45, margin: 0.45 }),
+    ];
+    const jointFallback = runStratifiedKFold(jointConfig, jointTrials, [0.4, 0.5], [0.2, 0.4]);
+    expect(jointFallback.feasibleFoldCount).toBe(2);
+    expect(jointFallback.selectedThreshold).toBe(0.5);
+    expect(jointFallback.selectedMinMargin).toBe(0.2);
+
+    // 2D full-calibration optimum test when multiple fold pairs are feasible on full calibration.
+    const jointFullOpt = runStratifiedKFold(
+      makeConfig({
+        gate: "grounding",
+        dataset: { ...makeConfig().dataset, kFolds: 3 },
+        preRegisteredBars: {
+          ...BASE_BARS,
+          minPrecision: 0.5,
+          minRecall: 0.5,
+          falsePositiveCost: 1,
+          falseNegativeCost: 5,
+        },
+      }),
+      [
+        makeTrial({ id: "p1", split: "calibration", label: true, probability: 0.9, margin: 0.9 }),
+        makeTrial({ id: "p2", split: "calibration", label: true, probability: 0.9, margin: 0.9 }),
+        makeTrial({ id: "p3", split: "calibration", label: true, probability: 0.3, margin: 0.9 }),
+        makeTrial({ id: "n1", split: "calibration", label: false, probability: 0.1, margin: 0.1 }),
+        makeTrial({ id: "n2", split: "calibration", label: false, probability: 0.1, margin: 0.1 }),
+        makeTrial({ id: "n3", split: "calibration", label: false, probability: 0.1, margin: 0.1 }),
+      ],
+      [0.2, 0.5],
+      [0, 0.3],
+    );
+    expect(jointFullOpt.selectedThreshold).toBe(0.2);
+    expect(jointFullOpt.selectedMinMargin).toBe(0);
   });
 
   it("ranks strictly cheaper threshold over one closer to 0.50, averages even medians, and rejects empty candidates", () => {
@@ -767,6 +983,44 @@ describe("holdout one-shot, config hash, frozen verification, & MDE gate", () =>
       });
       expect(emptyHoldout.improvement).toBe(0);
 
+      const allPosUnderflowConfig = makeConfig({
+        preRegisteredBars: {
+          ...BASE_BARS,
+          minPrecision: 0.9,
+          minRecall: 0.9,
+          falsePositiveCost: 1e200,
+          falseNegativeCost: 1e-200,
+          mde: 0.5,
+        },
+      });
+      const allPosHeldOut = Array.from({ length: 5 }, (_, i) =>
+        makeTrial({ id: `ap-${i}`, split: "held_out", label: true, probability: 0.4 }),
+      );
+      const allPosImprovement = evaluateHoldoutOnce(allPosUnderflowConfig, allPosHeldOut, 0.35, {
+        configHash: "h",
+        markerPath: join(dir, "m-all-pos.json"),
+      });
+      expect(allPosImprovement.improvement).toBe(1);
+      expect(allPosImprovement.adopted).toBe("tuned");
+
+      const allNegUnderflowConfig = makeConfig({
+        preRegisteredBars: {
+          ...BASE_BARS,
+          falsePositiveCost: 1e-200,
+          falseNegativeCost: 1e200,
+          mde: 0.5,
+        },
+      });
+      const allNegHeldOut = Array.from({ length: 5 }, (_, i) =>
+        makeTrial({ id: `an-${i}`, split: "held_out", label: false, probability: 0.6 }),
+      );
+      const allNegImprovement = evaluateHoldoutOnce(allNegUnderflowConfig, allNegHeldOut, 0.7, {
+        configHash: "h",
+        markerPath: join(dir, "m-all-neg.json"),
+      });
+      expect(allNegImprovement.improvement).toBe(1);
+      expect(allNegImprovement.adopted).toBe("default_0.50");
+
       const failConfig = makeConfig({ preRegisteredBars: { ...BASE_BARS, minPrecision: 1, minRecall: 1 } });
       const failDataset = buildWellBehavedDataset(failConfig);
       const degradedRun = runCalibration({
@@ -797,6 +1051,7 @@ describe("holdout one-shot, config hash, frozen verification, & MDE gate", () =>
         { name: "datasetHash", overrides: { datasetHash: "wrong-dataset-hash" } },
         { name: "splitManifestHash", overrides: { splitManifestHash: "wrong-manifest-hash" } },
         { name: "graderModel", overrides: { models: { grader: "other/model" } } },
+        { name: "typoGraderKey", overrides: { models: { grdaer: config.frozenVersions.graderModel } } },
         { name: "multiModelsNoGrader", overrides: { models: { a: "m1", b: "m2" } } },
       ];
 
@@ -813,6 +1068,27 @@ describe("holdout one-shot, config hash, frozen verification, & MDE gate", () =>
           }),
         ).toThrow(/Frozen config mismatch/);
       }
+
+      const validFrozenPath = join(dir, "frozen-valid.json");
+      writeMatchingFrozen(validFrozenPath, config, splits.datasetHash, splits.manifestHash);
+      expect(() =>
+        evaluateHoldoutOnce(config, splits.heldOut, 0.4, {
+          configHash: "abc",
+          expectedConfigHash: "abc",
+          frozenConfigPath: validFrozenPath,
+          splitManifestHash: splits.manifestHash,
+          markerPath,
+        }),
+      ).toThrow(/datasetHash.*missing/);
+      expect(() =>
+        evaluateHoldoutOnce(config, splits.heldOut, 0.4, {
+          configHash: "abc",
+          expectedConfigHash: "abc",
+          frozenConfigPath: validFrozenPath,
+          datasetHash: splits.datasetHash,
+          markerPath,
+        }),
+      ).toThrow(/splitManifestHash.*missing/);
 
       const preStageBFrozen = join(dir, "frozen-pre-b.json");
       writeMatchingFrozen(preStageBFrozen, config, splits.datasetHash, splits.manifestHash, {
@@ -870,6 +1146,16 @@ describe("holdout one-shot, config hash, frozen verification, & MDE gate", () =>
       expect(report.kfold?.selectedMinMargin).toBe(0.3);
       expect(report.holdout?.adopted).toBe("tuned");
       expect(report.holdout?.adoptedMinMargin).toBe(0.3);
+
+      const defaultMarginReport = runCalibration({
+        config,
+        dataset: { ...base, trials },
+        candidateThresholds: [0.5],
+        markerPath: join(dir, "grounding-default-margin.marker.json"),
+      });
+      expect(defaultMarginReport.kfold?.candidateMarginThresholds).toEqual([0]);
+      expect(defaultMarginReport.kfold?.selectedMinMargin).toBeNull();
+      expect(defaultMarginReport.configHash).not.toBe(report.configHash);
     });
   });
 });
@@ -952,5 +1238,47 @@ describe("optional probability calibration (Platt + Brier + ECE)", () => {
     expect(() => computeBrierScore([trials[0]!], [1.1])).toThrow(/Invalid probability/);
     expect(() => computeEce(trials, [0.1, 0.1, 0.9, 1.0], 0)).toThrow(/Invalid binCount/);
     expect(() => computeEce(trials, [0.1, 0.1, 0.9, 1.0], 1.5)).toThrow(/Invalid binCount/);
+    expect(computeEce(trials, [0.1, 0.1, 0.9, 1.0])).toBeGreaterThan(0);
+
+    const zeroVarConfig = makeConfig({
+      preRegisteredBars: { ...BASE_BARS, readScoresAsConfidence: true, mde: 0.05 },
+    });
+    const zeroVarTrials = Array.from({ length: 12 }, (_, i) =>
+      makeTrial({ id: `zv-${i}`, split: "calibration", label: i < 6, probability: 0.5 }),
+    );
+    const zeroVarHoldout = zeroVarTrials.map((t, i) => ({ ...t, id: `zvh-${i}`, split: "held_out" as const }));
+    const zeroVarReport = runProbabilityCalibration(zeroVarConfig, zeroVarTrials, zeroVarHoldout);
+    expect(zeroVarReport.applied).toBe(true);
+    if (!zeroVarReport.applied) throw new Error("expected applied report");
+    expect(Number.isFinite(zeroVarReport.slope)).toBe(true);
+    expect(Number.isFinite(zeroVarReport.intercept)).toBe(true);
+    expect(zeroVarReport.adopted).toBe(false);
+
+    const clampBoundaryTrials = Array.from({ length: 12 }, (_, i) => {
+      const label = i < 6;
+      const prob = i === 0 ? 1e-6 : i === 6 ? 1 - 1e-6 : label ? 0.8 : 0.2;
+      return makeTrial({ id: `cb-${i}`, split: "calibration", label, probability: prob });
+    });
+    const clampBoundaryHoldout = clampBoundaryTrials.map((t, i) => ({
+      ...t,
+      id: `cbh-${i}`,
+      split: "held_out" as const,
+    }));
+    const clampReport = runProbabilityCalibration(zeroVarConfig, clampBoundaryTrials, clampBoundaryHoldout);
+    expect(clampReport.applied).toBe(true);
+    expect(() =>
+      runProbabilityCalibration(
+        zeroVarConfig,
+        [{ ...clampBoundaryTrials[0]!, probability: Number.POSITIVE_INFINITY }, ...clampBoundaryTrials.slice(1)],
+        clampBoundaryHoldout,
+      ),
+    ).toThrow(/Invalid probability/);
+    expect(() =>
+      runProbabilityCalibration(
+        zeroVarConfig,
+        clampBoundaryTrials.map((t) => ({ ...t, label: true })),
+        clampBoundaryHoldout,
+      ),
+    ).toThrow(/has .* positives and 0 negatives/);
   });
 });

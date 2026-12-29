@@ -101,9 +101,9 @@ export interface AgreementReport {
   readonly threshold: number;
   readonly rubricDevCount: number;
   readonly doubleLabelledCount: number;
-  readonly interExpertCeiling: number;
+  readonly interExpertCeiling: number | null;
   readonly overallAgreement: number;
-  readonly overallGap: number;
+  readonly overallGap: number | null;
   readonly falsePositiveRate: number | null;
   readonly falseNegativeRate: number | null;
   readonly passed: boolean;

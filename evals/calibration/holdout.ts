@@ -24,9 +24,7 @@ export interface HoldoutEvaluationOptions extends HoldoutGuardContext {
 }
 
 function resolveFrozenGraderModel(models: Readonly<Record<string, string>>): string | undefined {
-  if (Object.hasOwn(models, "grader")) return models.grader;
-  const keys = Object.keys(models);
-  return keys.length === 1 ? models[keys[0]!] : undefined;
+  return Object.hasOwn(models, "grader") ? models.grader : undefined;
 }
 
 function collectVersionMismatches(
@@ -85,11 +83,16 @@ function computeCostNormalizedImprovement(
 ): number {
   const positives = defaultMetrics.tp + defaultMetrics.fn;
   const negatives = defaultMetrics.fp + defaultMetrics.tn;
-  const scale = Math.max(bars.falsePositiveCost, bars.falseNegativeCost);
-  const fpUnit = bars.falsePositiveCost / scale;
-  const fnUnit = bars.falseNegativeCost / scale;
+  if (positives === 0 && negatives === 0) return 0;
+  const scale =
+    positives > 0 && negatives > 0
+      ? Math.max(bars.falsePositiveCost, bars.falseNegativeCost)
+      : positives > 0
+        ? bars.falseNegativeCost
+        : bars.falsePositiveCost;
+  const fpUnit = negatives > 0 ? bars.falsePositiveCost / scale : 0;
+  const fnUnit = positives > 0 ? bars.falseNegativeCost / scale : 0;
   const totalPossibleCost = positives * fnUnit + negatives * fpUnit;
-  if (totalPossibleCost === 0) return 0;
   const savedCost =
     (defaultMetrics.fp - tunedMetrics.fp) * fpUnit + (defaultMetrics.fn - tunedMetrics.fn) * fnUnit;
   return savedCost / totalPossibleCost;

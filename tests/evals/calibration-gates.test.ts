@@ -301,6 +301,7 @@ describe("semantic gate adapters & spend guard", () => {
     );
     expect(exact.recordedCostUsd).toBe(0);
     expect(exact.ledger.spentUsd).toBe(0);
+    expect(exact.ledger.runs[0]?.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 
     const paidRoute = makeFakeRoute({
       answer: {

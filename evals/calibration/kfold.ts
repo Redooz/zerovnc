@@ -2,6 +2,7 @@ import {
   assertValidThreshold,
   compareText,
   computeConfusion,
+  computeScaledErrorCost,
   DEFAULT_THRESHOLD,
   meetsPrecisionRecall,
 } from "./metrics.ts";
@@ -12,6 +13,7 @@ import type {
   FoldResult,
   KFoldReport,
   LabelledTrial,
+  PreRegisteredBars,
 } from "./types.ts";
 
 export const DEFAULT_CANDIDATE_THRESHOLDS: readonly number[] = [
@@ -19,17 +21,31 @@ export const DEFAULT_CANDIDATE_THRESHOLDS: readonly number[] = [
 ];
 
 type SplitKey = CalibrationDatasetConfig["splitKey"];
+type CostBars = Pick<PreRegisteredBars, "falsePositiveCost" | "falseNegativeCost">;
 
 interface TrialGroup {
   readonly key: string;
   readonly trials: readonly LabelledTrial[];
+  readonly positives: number;
+  readonly negatives: number;
   readonly posRate: number;
+}
+
+interface FoldState {
+  readonly trials: LabelledTrial[];
+  positives: number;
+  negatives: number;
 }
 
 interface SelectedCandidate {
   readonly threshold: number;
   readonly minMargin?: number;
   readonly metrics: ConfusionCounts;
+}
+
+interface ThresholdMarginPair {
+  readonly threshold: number;
+  readonly minMargin: number;
 }
 
 function groupTrials(trials: readonly LabelledTrial[], splitKey: SplitKey): TrialGroup[] {
@@ -47,9 +63,36 @@ function groupTrials(trials: readonly LabelledTrial[], splitKey: SplitKey): Tria
   for (const key of [...byKey.keys()].sort(compareText)) {
     const bucket = byKey.get(key)!.sort((a, b) => compareText(a.id, b.id));
     const positives = bucket.filter((trial) => trial.label).length;
-    groups.push({ key, trials: bucket, posRate: positives / bucket.length });
+    groups.push({
+      key,
+      trials: bucket,
+      positives,
+      negatives: bucket.length - positives,
+      posRate: positives / bucket.length,
+    });
   }
-  return groups.sort((a, b) => b.posRate - a.posRate || compareText(a.key, b.key));
+  return groups;
+}
+
+function sortGroupsLargestFirst(groups: readonly TrialGroup[]): TrialGroup[] {
+  return [...groups].sort(
+    (a, b) => b.trials.length - a.trials.length || b.posRate - a.posRate || compareText(a.key, b.key),
+  );
+}
+
+function pickBalancedFold(folds: readonly FoldState[], targetClass: "positives" | "negatives"): FoldState {
+  let best = folds[0]!;
+  for (let i = 1; i < folds.length; i++) {
+    const fold = folds[i]!;
+    const foldMissing = fold[targetClass] === 0;
+    const bestMissing = best[targetClass] === 0;
+    if (foldMissing !== bestMissing) {
+      if (foldMissing) best = fold;
+      continue;
+    }
+    if (fold.trials.length < best.trials.length) best = fold;
+  }
+  return best;
 }
 
 function assertFoldsHaveBothClasses(folds: readonly LabelledTrial[][], kFolds: number, splitKey: SplitKey): void {
@@ -70,16 +113,27 @@ export function buildStratifiedFolds(
   kFolds: number,
   splitKey: SplitKey = "sessionId",
 ): LabelledTrial[][] {
+  if (!Number.isInteger(kFolds) || kFolds < 1) {
+    throw new Error(`Invalid kFolds: ${String(kFolds)} (must be a positive integer)`);
+  }
   const groups = groupTrials(trials, splitKey);
   if (groups.length < kFolds) {
     throw new Error(
       `Cannot build ${kFolds} group-stratified folds with ${groups.length} ${splitKey} groups`,
     );
   }
-  const folds: LabelledTrial[][] = Array.from({ length: kFolds }, () => []);
-  groups.forEach((group, index) => {
-    folds[index % kFolds]!.push(...group.trials);
-  });
+  const foldStates: FoldState[] = Array.from({ length: kFolds }, () => ({ trials: [], positives: 0, negatives: 0 }));
+  const assignBucket = (bucket: readonly TrialGroup[], targetClass: "positives" | "negatives"): void => {
+    for (const group of sortGroupsLargestFirst(bucket)) {
+      const target = pickBalancedFold(foldStates, targetClass);
+      target.trials.push(...group.trials);
+      target.positives += group.positives;
+      target.negatives += group.negatives;
+    }
+  };
+  assignBucket(groups.filter((group) => group.positives > 0), "positives");
+  assignBucket(groups.filter((group) => group.positives === 0), "negatives");
+  const folds = foldStates.map((state) => state.trials);
   assertFoldsHaveBothClasses(folds, kFolds, splitKey);
   return folds;
 }
@@ -96,19 +150,25 @@ function normalizeCandidates(candidates: readonly number[], label: string): numb
   return [...unique].sort((a, b) => a - b);
 }
 
-function isBetterCandidate(
+function isPreferredTie(
   threshold: number,
   minMargin: number | undefined,
-  metrics: ConfusionCounts,
-  best: SelectedCandidate | null,
+  bestThreshold: number,
+  bestMinMargin: number | undefined,
 ): boolean {
-  if (best === null) return true;
-  if (metrics.errorCost !== best.metrics.errorCost) return metrics.errorCost < best.metrics.errorCost;
   const candidateDistance = Math.abs(threshold - DEFAULT_THRESHOLD);
-  const bestDistance = Math.abs(best.threshold - DEFAULT_THRESHOLD);
+  const bestDistance = Math.abs(bestThreshold - DEFAULT_THRESHOLD);
   if (candidateDistance !== bestDistance) return candidateDistance < bestDistance;
-  if (threshold !== best.threshold) return threshold < best.threshold;
-  return (minMargin ?? 0) < (best.minMargin ?? 0);
+  if (threshold !== bestThreshold) return threshold < bestThreshold;
+  return (minMargin ?? 0) < (bestMinMargin ?? 0);
+}
+
+function isBetterCandidate(candidate: SelectedCandidate, best: SelectedCandidate | null, bars: CostBars): boolean {
+  if (best === null) return true;
+  const candidateCost = computeScaledErrorCost(candidate.metrics, bars);
+  const bestCost = computeScaledErrorCost(best.metrics, bars);
+  if (candidateCost !== bestCost) return candidateCost < bestCost;
+  return isPreferredTie(candidate.threshold, candidate.minMargin, best.threshold, best.minMargin);
 }
 
 function selectFoldCandidate(
@@ -125,9 +185,9 @@ function selectFoldCandidate(
     for (const minMargin of marginList) {
       const metrics = computeConfusion(train, threshold, bars, minMargin);
       if (!meetsPrecisionRecall(metrics, bars)) continue;
-      if (isBetterCandidate(threshold, minMargin, metrics, best)) {
-        best = minMargin === undefined ? { threshold, metrics } : { threshold, minMargin, metrics };
-      }
+      const candidate: SelectedCandidate =
+        minMargin === undefined ? { threshold, metrics } : { threshold, minMargin, metrics };
+      if (isBetterCandidate(candidate, best, bars)) best = candidate;
     }
   }
   return best;
@@ -139,6 +199,52 @@ function computeMedian(values: readonly number[]): number | null {
   const mid = Math.floor(sorted.length / 2);
   if (sorted.length % 2 === 1) return sorted[mid]!;
   return (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+function selectClosestPairToMedians(
+  pairs: readonly ThresholdMarginPair[],
+  medianThreshold: number,
+  medianMargin: number,
+): ThresholdMarginPair {
+  let best = pairs[0]!;
+  let bestDistance = Math.abs(best.threshold - medianThreshold) + Math.abs(best.minMargin - medianMargin);
+  for (let i = 1; i < pairs.length; i++) {
+    const pair = pairs[i]!;
+    const distance = Math.abs(pair.threshold - medianThreshold) + Math.abs(pair.minMargin - medianMargin);
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && isPreferredTie(pair.threshold, pair.minMargin, best.threshold, best.minMargin))
+    ) {
+      best = pair;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function selectJointPair(
+  pairs: readonly ThresholdMarginPair[],
+  calibrationTrials: readonly LabelledTrial[],
+  config: CalibrationRunConfig,
+): { selectedThreshold: number | null; selectedMinMargin: number | null } {
+  if (pairs.length === 0) return { selectedThreshold: null, selectedMinMargin: null };
+  const bars = config.preRegisteredBars;
+  const uniquePairs = [...new Map(pairs.map((pair) => [`${pair.threshold}:${pair.minMargin}`, pair])).values()];
+  let best: SelectedCandidate | null = null;
+
+  for (const pair of uniquePairs) {
+    const metrics = computeConfusion(calibrationTrials, pair.threshold, bars, pair.minMargin);
+    if (!meetsPrecisionRecall(metrics, bars)) continue;
+    const candidate: SelectedCandidate = { threshold: pair.threshold, minMargin: pair.minMargin, metrics };
+    if (isBetterCandidate(candidate, best, bars)) best = candidate;
+  }
+  if (best !== null) {
+    return { selectedThreshold: best.threshold, selectedMinMargin: best.minMargin ?? null };
+  }
+  const medianThreshold = computeMedian(pairs.map((pair) => pair.threshold))!;
+  const medianMargin = computeMedian(pairs.map((pair) => pair.minMargin))!;
+  const fallback = selectClosestPairToMedians(uniquePairs, medianThreshold, medianMargin);
+  return { selectedThreshold: fallback.threshold, selectedMinMargin: fallback.minMargin };
 }
 
 function buildFoldResult(
@@ -186,7 +292,7 @@ export function runStratifiedKFold(
   const partitioned = buildStratifiedFolds(calibrationTrials, config.dataset.kFolds, config.dataset.splitKey);
   const folds: FoldResult[] = [];
   const feasibleThresholds: number[] = [];
-  const feasibleMargins: number[] = [];
+  const feasiblePairs: ThresholdMarginPair[] = [];
 
   for (let foldIndex = 0; foldIndex < partitioned.length; foldIndex++) {
     const validation = partitioned[foldIndex]!;
@@ -194,12 +300,12 @@ export function runStratifiedKFold(
     const best = selectFoldCandidate(train, normalizedThresholds, normalizedMargins, config);
     if (best !== null) {
       feasibleThresholds.push(best.threshold);
-      if (best.minMargin !== undefined) feasibleMargins.push(best.minMargin);
+      if (best.minMargin !== undefined) feasiblePairs.push({ threshold: best.threshold, minMargin: best.minMargin });
     }
     folds.push(buildFoldResult(foldIndex, train, validation, best, tuneMargin, config));
   }
 
-  const report: KFoldReport = {
+  const baseReport: KFoldReport = {
     kFolds: config.dataset.kFolds,
     candidateThresholds: normalizedThresholds,
     folds,
@@ -207,10 +313,12 @@ export function runStratifiedKFold(
     infeasibleFoldCount: config.dataset.kFolds - feasibleThresholds.length,
     selectedThreshold: computeMedian(feasibleThresholds),
   };
-  if (!tuneMargin) return report;
+  if (!tuneMargin) return baseReport;
+  const joint = selectJointPair(feasiblePairs, calibrationTrials, config);
   return {
-    ...report,
+    ...baseReport,
     candidateMarginThresholds: normalizedMargins,
-    selectedMinMargin: computeMedian(feasibleMargins),
+    selectedThreshold: joint.selectedThreshold,
+    selectedMinMargin: joint.selectedMinMargin,
   };
 }

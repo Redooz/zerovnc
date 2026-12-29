@@ -45,6 +45,14 @@ export function computeConfusion(
   };
 }
 
+export function computeScaledErrorCost(
+  counts: Pick<ConfusionCounts, "fp" | "fn">,
+  bars: Pick<PreRegisteredBars, "falsePositiveCost" | "falseNegativeCost">,
+): number {
+  const scale = Math.max(bars.falsePositiveCost, bars.falseNegativeCost);
+  return counts.fp * (bars.falsePositiveCost / scale) + counts.fn * (bars.falseNegativeCost / scale);
+}
+
 export function meetsPrecisionRecall(
   counts: ConfusionCounts,
   bars: Pick<PreRegisteredBars, "minPrecision" | "minRecall">,
