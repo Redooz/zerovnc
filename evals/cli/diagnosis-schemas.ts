@@ -138,11 +138,18 @@ function refineSerializedEvalReport(
       message: `Report mode "${data.mode}" does not match preRegistration.mode "${data.preRegistration.mode}"`,
     });
   }
-  if (data.mode === "smoke" && data.preRegistration.emitsPassK) {
+  if (data.preRegistration.emitsPassK !== (data.mode === "reliability")) {
     ctx.addIssue({
       code: "custom",
       path: ["preRegistration", "emitsPassK"],
-      message: "Smoke mode reports must not emit pass^k",
+      message: `Mode "${data.mode}" requires emitsPassK=${String(data.mode === "reliability")}`,
+    });
+  }
+  if (data.mode === "smoke" && (data.preRegistration.n !== 1 || data.preRegistration.k !== 1)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["preRegistration", "n"],
+      message: `Smoke mode requires k=1 and n=1 (got k=${data.preRegistration.k}, n=${data.preRegistration.n})`,
     });
   }
   if (data.mode === "reliability" && data.preRegistration.n < data.preRegistration.k) {
@@ -153,6 +160,7 @@ function refineSerializedEvalReport(
     });
   }
   checkUniqueKeys(data.axes, (a) => a.axis, (i) => ["axes", i, "axis"], "axis", ctx);
+  checkUniqueKeys(data.tasks, (t) => t.fixtureId, (i) => ["tasks", i, "fixtureId"], "task", ctx);
   checkUniqueKeys(
     data.segments,
     (s) => `${s.segmentKey}:${s.value}`,

@@ -40,7 +40,8 @@ const EVAL_VALUE_FLAGS = [
   "config-versions",
 ] as const;
 
-const ConfigVersionsSchema = z.record(z.string().min(1), z.string().min(1));
+const NonBlankString = z.string().refine((value) => value.trim().length > 0, "must be non-empty");
+const ConfigVersionsSchema = z.record(NonBlankString, NonBlankString);
 
 export interface EvalCliOptions {
   readonly mode: EvalMode;
@@ -142,6 +143,8 @@ async function persistTraceBundles(
   traceSource: SqliteTraceSource | undefined,
   secrets: readonly string[],
 ): Promise<void> {
+  const configVersions = report.preRegistration.configVersions;
+  const configField = configVersions === undefined ? {} : { configVersions };
   for (const trial of report.trials) {
     try {
       const bundle =
@@ -151,6 +154,7 @@ async function persistTraceBundles(
               report: trial,
               mode: report.mode,
               traces: [],
+              ...configField,
               secrets,
             })
           : await collectTraceBundle({
@@ -159,6 +163,7 @@ async function persistTraceBundles(
               evalRunId: report.evalRunId,
               mode: report.mode,
               rawTaskId: trial.taskId,
+              ...configField,
               secrets,
             });
       await writeTraceBundle(tracesDir, bundle);

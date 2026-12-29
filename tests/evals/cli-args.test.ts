@@ -524,4 +524,49 @@ describe("diagnosis schema round-trip and invariants", () => {
     };
     expect(TaxonomyReportSchema.safeParse(dupFailureModes).success).toBe(false);
   });
+
+  test("rejects learning with emitsPassK, reliability without emitsPassK, smoke k/n != 1, and duplicate tasks", () => {
+    const base = {
+      evalRunId: "r1",
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      mode: "reliability" as const,
+      preRegistration: {
+        mode: "reliability" as const,
+        modeLabel: "reliability",
+        emitsPassK: true,
+        k: 3,
+        n: 5,
+        targetPassK: 0.8,
+        trialOrder: "sequential" as const,
+        startedAt: "2026-01-01T00:00:00.000Z",
+      },
+      warnings: [],
+      counts: { pass: 0, fail: 0, not_evaluated: 0 },
+      axes: [],
+      tasks: [],
+      segments: [],
+      trials: [],
+    };
+    expect(SerializedEvalReportSchema.safeParse(base).success).toBe(true);
+    expect(
+      SerializedEvalReportSchema.safeParse({
+        ...base,
+        mode: "learning",
+        preRegistration: { ...base.preRegistration, mode: "learning", emitsPassK: true },
+      }).success,
+    ).toBe(false);
+    expect(
+      SerializedEvalReportSchema.safeParse({
+        ...base,
+        preRegistration: { ...base.preRegistration, emitsPassK: false },
+      }).success,
+    ).toBe(false);
+    expect(
+      SerializedEvalReportSchema.safeParse({
+        ...base,
+        mode: "smoke",
+        preRegistration: { ...base.preRegistration, mode: "smoke", emitsPassK: false, k: 2, n: 2 },
+      }).success,
+    ).toBe(false);
+  });
 });
