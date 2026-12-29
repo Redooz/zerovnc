@@ -32,20 +32,21 @@ Real runs, one screenshot per agent step:
 - Every run is traced: SQLite events plus PNG screenshots under `artifacts/`, with a timeline CLI and secret redaction in storage and summaries.
 - Verified learning: after a task finishes, the agent saves the UI targets it used, keyed to the app and starting screen. It rechecks them against the screen before reuse, keeps out record data and secrets, and discards stale notes.
 
-## Measured results
+## Verification & reliability
 
-- Decision benchmark: 95–100% accuracy across labelled grounding cases, 0 wrong groundings; disabled-control recall 3/3 with 0 false flags.
-- Perception v5 halved screen-reading latency (p50 10.3 s → 6.7 s), so the full observe → plan → act → verify cycle fits inside the 5-minute task budget.
-- ~490 offline tests (~3.6 s); deterministic, no paid calls, gated at >= 80% mutation score via Stryker.
+- End-to-end trials are code-graded across six mechanical axes (`status`, `app_state`, `answer`, `reason_keys`, `secrets`, `execution`) with pre-registered `pass^k` reliability profiles and strict trial independence (`LEARNING_ENABLED=false`).
+- Trace-driven diagnosis exports redacted trial traces to Langfuse v4 (when configured) and supports offline open/axial coding, saturation tracking, and single-lever comparisons.
+- Semantic gates (`grounding`, `verification`, and binary decision-model judges) use an offline statistical calibration engine enforcing pre-registered precision/recall minimums, disjoint splits, inter-expert ceilings, stratified k-fold CV, and one-shot holdout evaluation.
+- Offline tests run deterministically with zero network calls and are gated at >= 80% mutation score via Stryker.
 
 ## Repo layout
 
 ```
 src/            domain / application / adapters / bootstrap as above
-docs/adr/       architecture decision records (0001–0006, 0008)
+docs/adr/       architecture decision records (0001–0005, 0008–0009)
 docs/demos/     recordings of real task runs
-evals/          end-to-end runner, graders (app state, answers, failure reasons, secrets)
-                and component benchmarks with labelled cases (development / held-out splits)
+evals/          code-graded pass^k runner, trace diagnosis (Langfuse v4 adapter),
+                statistical calibration engine, and CLIs (eval, eval:diagnosis, eval:calibrate)
 tests/          offline test suite
 Dockerfile      deployment container, secrets via .env, never in the image
 compose.yaml    one-command deployment
@@ -59,6 +60,11 @@ bun run typecheck && bun run lint --quiet && bun test
 bun run test:mutation              # full gate (break threshold: 80%)
 bun run test:mutation:incremental  # fast warm-cache reruns
 bun run test:mutation -- --mutate 'src/domain/**/*.ts'
+
+# Evaluation harness (requires .env targets; calibration runs fully offline)
+bun run eval -- --mode smoke
+bun run eval:diagnosis report --snapshot ./reports/diagnosis/coding.json
+bun run eval:calibrate --config ./config.json --dataset ./dataset.json --marker ./marker.json
 
 cp .env.example .env   # fill in tokens and model IDs
 docker compose up --build

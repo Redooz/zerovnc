@@ -10,7 +10,9 @@
     "test": "bun test",
     "test:mutation": "stryker run",
     "test:mutation:incremental": "stryker run --incremental",
-    "eval": "bun run evals/cli.ts",
+    "eval": "bun run evals/cli/eval.ts",
+    "eval:diagnosis": "bun run evals/cli/diagnosis.ts",
+    "eval:calibrate": "bun run evals/cli/calibrate.ts",
     "timeline": "bun run src/bootstrap/timeline.ts",
     "bench:desktop": "bun run src/bootstrap/bench-desktop.ts",
     "diagnose": "bun run src/bootstrap/diagnose.ts"
