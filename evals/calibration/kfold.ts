@@ -1,13 +1,12 @@
 import {
   assertValidThreshold,
-  compareText,
   computeConfusion,
   computeScaledErrorCost,
   DEFAULT_THRESHOLD,
   meetsPrecisionRecall,
 } from "./metrics.ts";
+import { buildStratifiedFolds } from "./stratified-folds.ts";
 import type {
-  CalibrationDatasetConfig,
   CalibrationRunConfig,
   ConfusionCounts,
   FoldResult,
@@ -16,26 +15,13 @@ import type {
   PreRegisteredBars,
 } from "./types.ts";
 
+export { buildStratifiedFolds } from "./stratified-folds.ts";
+
 export const DEFAULT_CANDIDATE_THRESHOLDS: readonly number[] = [
   0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95,
 ];
 
-type SplitKey = CalibrationDatasetConfig["splitKey"];
 type CostBars = Pick<PreRegisteredBars, "falsePositiveCost" | "falseNegativeCost">;
-
-interface TrialGroup {
-  readonly key: string;
-  readonly trials: readonly LabelledTrial[];
-  readonly positives: number;
-  readonly negatives: number;
-  readonly posRate: number;
-}
-
-interface FoldState {
-  readonly trials: LabelledTrial[];
-  positives: number;
-  negatives: number;
-}
 
 interface SelectedCandidate {
   readonly threshold: number;
@@ -46,96 +32,6 @@ interface SelectedCandidate {
 interface ThresholdMarginPair {
   readonly threshold: number;
   readonly minMargin: number;
-}
-
-function groupTrials(trials: readonly LabelledTrial[], splitKey: SplitKey): TrialGroup[] {
-  const byKey = new Map<string, LabelledTrial[]>();
-  for (const trial of trials) {
-    const key = trial[splitKey];
-    let bucket = byKey.get(key);
-    if (bucket === undefined) {
-      bucket = [];
-      byKey.set(key, bucket);
-    }
-    bucket.push(trial);
-  }
-  const groups: TrialGroup[] = [];
-  for (const key of [...byKey.keys()].sort(compareText)) {
-    const bucket = byKey.get(key)!.sort((a, b) => compareText(a.id, b.id));
-    const positives = bucket.filter((trial) => trial.label).length;
-    groups.push({
-      key,
-      trials: bucket,
-      positives,
-      negatives: bucket.length - positives,
-      posRate: positives / bucket.length,
-    });
-  }
-  return groups;
-}
-
-function sortGroupsLargestFirst(groups: readonly TrialGroup[]): TrialGroup[] {
-  return [...groups].sort(
-    (a, b) => b.trials.length - a.trials.length || b.posRate - a.posRate || compareText(a.key, b.key),
-  );
-}
-
-function pickBalancedFold(folds: readonly FoldState[], targetClass: "positives" | "negatives"): FoldState {
-  let best = folds[0]!;
-  for (let i = 1; i < folds.length; i++) {
-    const fold = folds[i]!;
-    const foldMissing = fold[targetClass] === 0;
-    const bestMissing = best[targetClass] === 0;
-    if (foldMissing !== bestMissing) {
-      if (foldMissing) best = fold;
-      continue;
-    }
-    if (fold.trials.length < best.trials.length) best = fold;
-  }
-  return best;
-}
-
-function assertFoldsHaveBothClasses(folds: readonly LabelledTrial[][], kFolds: number, splitKey: SplitKey): void {
-  for (let i = 0; i < folds.length; i++) {
-    const bucket = folds[i]!;
-    const positives = bucket.filter((trial) => trial.label).length;
-    const negatives = bucket.length - positives;
-    if (positives === 0 || negatives === 0) {
-      throw new Error(
-        `Cannot build ${kFolds} group-stratified folds by ${splitKey}: fold ${i} has ${positives} positives and ${negatives} negatives`,
-      );
-    }
-  }
-}
-
-export function buildStratifiedFolds(
-  trials: readonly LabelledTrial[],
-  kFolds: number,
-  splitKey: SplitKey = "sessionId",
-): LabelledTrial[][] {
-  if (!Number.isInteger(kFolds) || kFolds < 1) {
-    throw new Error(`Invalid kFolds: ${String(kFolds)} (must be a positive integer)`);
-  }
-  const groups = groupTrials(trials, splitKey);
-  if (groups.length < kFolds) {
-    throw new Error(
-      `Cannot build ${kFolds} group-stratified folds with ${groups.length} ${splitKey} groups`,
-    );
-  }
-  const foldStates: FoldState[] = Array.from({ length: kFolds }, () => ({ trials: [], positives: 0, negatives: 0 }));
-  const assignBucket = (bucket: readonly TrialGroup[], targetClass: "positives" | "negatives"): void => {
-    for (const group of sortGroupsLargestFirst(bucket)) {
-      const target = pickBalancedFold(foldStates, targetClass);
-      target.trials.push(...group.trials);
-      target.positives += group.positives;
-      target.negatives += group.negatives;
-    }
-  };
-  assignBucket(groups.filter((group) => group.positives > 0), "positives");
-  assignBucket(groups.filter((group) => group.positives === 0), "negatives");
-  const folds = foldStates.map((state) => state.trials);
-  assertFoldsHaveBothClasses(folds, kFolds, splitKey);
-  return folds;
 }
 
 function normalizeCandidates(candidates: readonly number[], label: string): number[] {

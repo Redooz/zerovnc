@@ -1281,4 +1281,26 @@ describe("optional probability calibration (Platt + Brier + ECE)", () => {
       ),
     ).toThrow(/has .* positives and 0 negatives/);
   });
+
+  it("stratifies mixed groups alongside a large pure-positive group without starving negatives", () => {
+    const t = (id: string, sessionId: string, label: boolean): LabelledTrial =>
+      makeTrial({ id, sessionId, screenId: id, split: "calibration", label, probability: label ? 0.8 : 0.2 });
+    const trials: LabelledTrial[] = [
+      ...Array.from({ length: 10 }, (_, i) => t(`g1-${i}`, "G1", true)),
+      ...Array.from({ length: 5 }, (_, i) => t(`g2-${i}`, "G2", true)),
+      ...Array.from({ length: 5 }, (_, i) => t(`g3-${i}`, "G3", true)),
+      t("g4-p", "G4", true),
+      t("g4-n", "G4", false),
+      t("g5-p", "G5", true),
+      t("g5-n", "G5", false),
+      t("g6-p", "G6", true),
+      t("g6-n", "G6", false),
+    ];
+    const folds = buildStratifiedFolds(trials, 3, "sessionId");
+    expect(folds).toHaveLength(3);
+    for (const fold of folds) {
+      expect(fold.some((trial) => trial.label)).toBe(true);
+      expect(fold.some((trial) => !trial.label)).toBe(true);
+    }
+  });
 });
