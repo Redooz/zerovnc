@@ -1,15 +1,28 @@
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   collectEvalSecrets,
+  optionalEnv,
   parseFlags,
   parsePositiveIntFlag,
   parseProbabilityFlag,
   requireEnv,
+  writeJsonOutput,
 } from "../../evals/cli/args.ts";
 import { parseCalibrateCliOptions } from "../../evals/cli/calibrate.ts";
 import { parseDiagnosisCommand } from "../../evals/cli/diagnosis.ts";
-import { parseEvalCliOptions } from "../../evals/cli/eval.ts";
+import { SerializedEvalReportSchema, TaxonomyReportSchema } from "../../evals/cli/diagnosis-schemas.ts";
+import {
+  buildDesktopControl,
+  loadConfigVersions,
+  parseEvalCliOptions,
+  runEvalCli,
+} from "../../evals/cli/eval.ts";
+import { buildTaxonomyReport } from "../../evals/diagnosis/taxonomy.ts";
+import { serializeEvalReport } from "../../evals/runner/report.ts";
+import type { EvalReport } from "../../evals/runner/report-types.ts";
 
 describe("parseFlags", () => {
   test("parses --flag value, --flag=value, boolean flags, and positionals", () => {
@@ -84,8 +97,9 @@ describe("numeric flag parsers and env helpers", () => {
     expect(() => parseProbabilityFlag("NaN", "target")).toThrow("Flag --target must be a number in (0, 1]");
   });
 
-  test("collectEvalSecrets includes all configured secret keys, trimmed and deduplicated", () => {
+  test("collectEvalSecrets includes all configured secret keys, trimmed, deduplicated, and Langfuse Basic token", () => {
     const secrets = collectEvalSecrets({
+      AGENT_BEARER_TOKEN: "bearer-secret",
       EVAL_DESKTOP_PASSWORD: "  pw-secret  ",
       EVAL_AGENT_TOKEN: "agent-secret",
       EVAL_DESKTOP_CHECK_TOKEN: "check-secret",
@@ -96,12 +110,14 @@ describe("numeric flag parsers and env helpers", () => {
     });
 
     expect(secrets).toEqual([
+      "bearer-secret",
       "pw-secret",
       "agent-secret",
       "check-secret",
       "or-secret",
       "pk-secret",
       "sk-secret",
+      btoa("pk-secret:sk-secret"),
     ]);
 
     const deduped = collectEvalSecrets({
@@ -113,6 +129,52 @@ describe("numeric flag parsers and env helpers", () => {
     expect(deduped).toEqual(["same"]);
   });
 
+  test("collectEvalSecrets does not throw on non-Latin1 Langfuse credentials", () => {
+    const secrets = collectEvalSecrets({
+      LANGFUSE_PUBLIC_KEY: "pk-\u2603",
+      LANGFUSE_SECRET_KEY: "sk-secret",
+    });
+
+    expect(secrets).toEqual(["pk-\u2603", "sk-secret"]);
+  });
+
+  test("optionalEnv returns fallback when unset or whitespace-only", () => {
+    expect(optionalEnv({}, "FOO", "default")).toBe("default");
+    expect(optionalEnv({ FOO: "" }, "FOO", "default")).toBe("default");
+    expect(optionalEnv({ FOO: "   " }, "FOO", "default")).toBe("default");
+    expect(optionalEnv({ FOO: " custom " }, "FOO", "default")).toBe("custom");
+  });
+
+  test("writeJsonOutput awaits stdout write callback completion", async () => {
+    const originalWrite = process.stdout.write.bind(process.stdout);
+    let callbackCompleted = false;
+    let captured = "";
+    function mockedWrite(
+      chunk: string | Uint8Array,
+      encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
+      maybeCb?: (err?: Error | null) => void,
+    ): boolean {
+      captured += typeof chunk === "string" ? chunk : chunk.toString();
+      const cb = typeof encodingOrCb === "function" ? encodingOrCb : maybeCb;
+      if (cb !== undefined) {
+        queueMicrotask(() => {
+          callbackCompleted = true;
+          cb(null);
+        });
+      }
+      return true;
+    }
+    process.stdout.write = mockedWrite;
+    try {
+      await writeJsonOutput(undefined, { ok: true, secret: "tok" }, ["tok"]);
+    } finally {
+      process.stdout.write = originalWrite;
+    }
+
+    expect(callbackCompleted).toBe(true);
+    expect(JSON.parse(captured)).toEqual({ ok: true, secret: "[REDACTED]" });
+  });
+
   test("requireEnv rejects missing or whitespace-only values", () => {
     expect(requireEnv({ FOO: " bar " }, "FOO")).toBe("bar");
     expect(() => requireEnv({ FOO: "   " }, "FOO")).toThrow("Missing required environment variable FOO");
@@ -121,7 +183,7 @@ describe("numeric flag parsers and env helpers", () => {
 });
 
 describe("parseEvalCliOptions", () => {
-  test("uses defaults and env fallbacks", () => {
+  test("uses defaults and env fallbacks, treating empty env values as unset", () => {
     const options = parseEvalCliOptions([], {
       EVAL_FIXTURES_DIR: "./custom-fixtures",
       EVAL_REPORT_DIR: "./custom-reports",
@@ -135,6 +197,23 @@ describe("parseEvalCliOptions", () => {
       fixturesDir: resolve("./custom-fixtures"),
       reportDir: resolve("./custom-reports"),
       dbPath: resolve("./custom.sqlite"),
+      dbPathExplicit: false,
+    });
+
+    const defaults = parseEvalCliOptions([], {
+      EVAL_FIXTURES_DIR: "",
+      EVAL_REPORT_DIR: "   ",
+      DATABASE_PATH: "",
+    });
+
+    expect(defaults).toEqual({
+      mode: "reliability",
+      profile: {},
+      trialOrder: "sequential",
+      fixturesDir: resolve("./evals/fixtures/examples"),
+      reportDir: resolve("./reports"),
+      dbPath: resolve("./data/agent.sqlite"),
+      dbPathExplicit: false,
     });
   });
 
@@ -159,6 +238,8 @@ describe("parseEvalCliOptions", () => {
         "./db.sqlite",
         "--traces-dir",
         "./traces",
+        "--config-versions",
+        "./versions.json",
       ],
       {},
     );
@@ -171,15 +252,66 @@ describe("parseEvalCliOptions", () => {
       reportDir: resolve("./reports"),
       outFile: resolve("./out/report.json"),
       dbPath: resolve("./db.sqlite"),
+      dbPathExplicit: true,
       tracesDir: resolve("./traces"),
+      configVersionsFile: resolve("./versions.json"),
     });
   });
 
-  test("rejects invalid mode, order, unknown flags, and positionals", () => {
+  test("rejects invalid mode, order, unknown flags, missing --config-versions value, and positionals", () => {
     expect(() => parseEvalCliOptions(["--mode", "invalid"], {})).toThrow('Invalid --mode "invalid"');
     expect(() => parseEvalCliOptions(["--order", "random"], {})).toThrow('Invalid --order "random"');
     expect(() => parseEvalCliOptions(["--bogus", "1"], {})).toThrow("Unknown flag: --bogus");
+    expect(() => parseEvalCliOptions(["--config-versions"], {})).toThrow("Flag --config-versions requires a value");
+    expect(() => parseEvalCliOptions(["--config-versions="], {})).toThrow("Flag --config-versions requires a value");
     expect(() => parseEvalCliOptions(["extra"], {})).toThrow("Unexpected positional argument: extra");
+  });
+
+  test("buildDesktopControl rejects half-configured desktop checker env", () => {
+    expect(buildDesktopControl({})).toBeNull();
+    expect(buildDesktopControl({ EVAL_DESKTOP_CHECK_URL: "http://127.0.0.1:9999", EVAL_DESKTOP_CHECK_TOKEN: "tok" })).not.toBeNull();
+    expect(() => buildDesktopControl({ EVAL_DESKTOP_CHECK_URL: "http://127.0.0.1:9999" })).toThrow(
+      "Both EVAL_DESKTOP_CHECK_URL and EVAL_DESKTOP_CHECK_TOKEN must be set together",
+    );
+    expect(() => buildDesktopControl({ EVAL_DESKTOP_CHECK_URL: "   ", EVAL_DESKTOP_CHECK_TOKEN: "tok" })).toThrow(
+      "Both EVAL_DESKTOP_CHECK_URL and EVAL_DESKTOP_CHECK_TOKEN must be set together",
+    );
+  });
+
+  test("loadConfigVersions parses valid records and rejects invalid JSON/values", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zerovnc-cfg-"));
+    try {
+      const validFile = join(dir, "valid.json");
+      const emptyValFile = join(dir, "empty-val.json");
+      const emptyKeyFile = join(dir, "empty-key.json");
+      const nonStringFile = join(dir, "non-string.json");
+      const badJsonFile = join(dir, "bad.json");
+      await writeFile(validFile, JSON.stringify({ prompt: "v1.2", model: "or-1" }));
+      await writeFile(emptyValFile, JSON.stringify({ prompt: "" }));
+      await writeFile(emptyKeyFile, JSON.stringify({ "": "v1" }));
+      await writeFile(nonStringFile, JSON.stringify({ prompt: 42 }));
+      await writeFile(badJsonFile, "{nope");
+
+      expect(await loadConfigVersions(validFile)).toEqual({ prompt: "v1.2", model: "or-1" });
+      await expect(loadConfigVersions(emptyValFile)).rejects.toThrow("Invalid config versions");
+      await expect(loadConfigVersions(emptyKeyFile)).rejects.toThrow("Invalid config versions");
+      await expect(loadConfigVersions(nonStringFile)).rejects.toThrow("Invalid config versions");
+      await expect(loadConfigVersions(badJsonFile)).rejects.toThrow("Invalid JSON");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("runEvalCli rejects explicit --db pointing to a missing file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zerovnc-missing-db-"));
+    try {
+      const missingDb = join(dir, "does-not-exist.sqlite");
+      await expect(runEvalCli(["--db", missingDb], {}, [])).rejects.toThrow(
+        `Trace database not found: ${missingDb}`,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -269,5 +401,127 @@ describe("parseCalibrateCliOptions", () => {
     expect(() =>
       parseCalibrateCliOptions(["--config", "./cfg.json", "--dataset", "./ds.json", "--marker", "./m.json", "extra"]),
     ).toThrow("Unexpected positional argument: extra");
+  });
+});
+
+function makeEvalReport(): EvalReport {
+  return {
+    evalRunId: "run-1",
+    generatedAt: "2026-01-01T00:00:00.000Z",
+    mode: "reliability",
+    preRegistration: {
+      mode: "reliability",
+      modeLabel: "reliability (k=3, n=3)",
+      emitsPassK: true,
+      k: 3,
+      n: 3,
+      targetPassK: 0.8,
+      trialOrder: "sequential",
+      startedAt: "2026-01-01T00:00:00.000Z",
+    },
+    warnings: [],
+    counts: { pass: 1, fail: 0, not_evaluated: 0 },
+    tasks: [],
+    segments: [
+      {
+        segmentKey: "app",
+        value: "crm",
+        taskCount: 1,
+        evaluatedTaskCount: 1,
+        meetingTargetCount: 1,
+        fractionMeetingTarget: 1,
+        pass1Distribution: { min: 1, median: 1, max: 1 },
+        passKDistribution: { min: 1, median: 1, max: 1 },
+        failingTasks: [],
+        flakyTasks: [],
+      },
+    ],
+    trials: [
+      {
+        fixtureId: "fx-1",
+        trialIndex: 0,
+        segment: {
+          app: "crm",
+          locale: "en_US",
+          level: "easy",
+          split: "development",
+          task_type: "mutation",
+        },
+        file: "fx-1.json",
+        taskId: "task-1",
+        expectedStatus: "done",
+        actualStatus: "done",
+        elapsedMs: 100,
+        timedOut: false,
+        verdict: "pass",
+        checks: [{ name: "status", outcome: "pass", detail: "matched" }],
+        summary: "ok",
+        pollErrors: [],
+      },
+    ],
+  };
+}
+
+describe("diagnosis schema round-trip and invariants", () => {
+  test("round-trips serializeEvalReport and enforces SerializedEvalReportSchema invariants", () => {
+    const serialized = serializeEvalReport(makeEvalReport());
+    expect(SerializedEvalReportSchema.safeParse(serialized).success).toBe(true);
+
+    const modeMismatch = {
+      ...serialized,
+      mode: "smoke",
+    };
+    expect(SerializedEvalReportSchema.safeParse(modeMismatch).success).toBe(false);
+
+    const smokeWithPassK = {
+      ...serialized,
+      mode: "smoke",
+      preRegistration: { ...serialized.preRegistration, mode: "smoke", emitsPassK: true },
+    };
+    expect(SerializedEvalReportSchema.safeParse(smokeWithPassK).success).toBe(false);
+
+    const nLessThanK = {
+      ...serialized,
+      preRegistration: { ...serialized.preRegistration, k: 3, n: 2 },
+    };
+    expect(SerializedEvalReportSchema.safeParse(nLessThanK).success).toBe(false);
+
+    const dupAxes = {
+      ...serialized,
+      axes: [...serialized.axes, ...serialized.axes],
+    };
+    expect(SerializedEvalReportSchema.safeParse(dupAxes).success).toBe(false);
+
+    const dupSegments = {
+      ...serialized,
+      segments: [...serialized.segments, ...serialized.segments],
+    };
+    expect(SerializedEvalReportSchema.safeParse(dupSegments).success).toBe(false);
+  });
+
+  test("round-trips buildTaxonomyReport and rejects duplicate failure mode ids", () => {
+    const taxonomy = buildTaxonomyReport({
+      source: "langfuse",
+      pulledAt: "2026-01-01T00:00:00.000Z",
+      labels: [
+        {
+          id: "l1",
+          traceId: "t1",
+          annotatorId: "a1",
+          openCode: "wrong_button",
+          failureMode: "misclick",
+          gulf: "comprehension",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          metadata: { segment: { app: "crm" } },
+        },
+      ],
+    });
+    expect(TaxonomyReportSchema.safeParse(taxonomy).success).toBe(true);
+
+    const dupFailureModes = {
+      ...taxonomy,
+      failureModes: [...taxonomy.failureModes, ...taxonomy.failureModes],
+    };
+    expect(TaxonomyReportSchema.safeParse(dupFailureModes).success).toBe(false);
   });
 });

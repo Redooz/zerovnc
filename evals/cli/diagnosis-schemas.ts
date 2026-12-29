@@ -95,6 +95,73 @@ export const SingleLeverSpecSchema: z.ZodType<SingleLeverSpec> = z
   })
   .strict();
 
+function checkUniqueKeys<T>(
+  items: readonly T[],
+  keyOf: (item: T) => string,
+  pathFor: (index: number) => (string | number)[],
+  label: string,
+  ctx: z.RefinementCtx,
+): void {
+  const seen = new Set<string>();
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item === undefined) continue;
+    const key = keyOf(item);
+    if (seen.has(key)) {
+      ctx.addIssue({ code: "custom", path: pathFor(i), message: `Duplicate ${label} "${key}"` });
+    }
+    seen.add(key);
+  }
+}
+
+function refineTaxonomyReport(
+  data: TaxonomyReport,
+  ctx: z.RefinementCtx,
+): void {
+  checkUniqueKeys(
+    data.failureModes,
+    (mode) => mode.id,
+    (i) => ["failureModes", i, "id"],
+    "failure mode id",
+    ctx,
+  );
+}
+
+function refineSerializedEvalReport(
+  data: SerializedEvalReport,
+  ctx: z.RefinementCtx,
+): void {
+  if (data.mode !== data.preRegistration.mode) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["preRegistration", "mode"],
+      message: `Report mode "${data.mode}" does not match preRegistration.mode "${data.preRegistration.mode}"`,
+    });
+  }
+  if (data.mode === "smoke" && data.preRegistration.emitsPassK) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["preRegistration", "emitsPassK"],
+      message: "Smoke mode reports must not emit pass^k",
+    });
+  }
+  if (data.mode === "reliability" && data.preRegistration.n < data.preRegistration.k) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["preRegistration", "n"],
+      message: `Reliability mode requires n (${data.preRegistration.n}) >= k (${data.preRegistration.k})`,
+    });
+  }
+  checkUniqueKeys(data.axes, (a) => a.axis, (i) => ["axes", i, "axis"], "axis", ctx);
+  checkUniqueKeys(
+    data.segments,
+    (s) => `${s.segmentKey}:${s.value}`,
+    (i) => ["segments", i],
+    "segment",
+    ctx,
+  );
+}
+
 export const TaxonomyReportSchema: z.ZodType<TaxonomyReport> = z.object({
   source: NonEmpty,
   pulledAt: NonEmpty,
@@ -132,7 +199,7 @@ export const TaxonomyReportSchema: z.ZodType<TaxonomyReport> = z.object({
     consecutiveZeroNewAtEnd: z.number().int().min(0),
     saturated: z.boolean(),
   }),
-});
+}).superRefine(refineTaxonomyReport);
 
 export const SerializedEvalReportSchema: z.ZodType<SerializedEvalReport> = z.object({
   evalRunId: NonEmpty,
@@ -168,4 +235,4 @@ export const SerializedEvalReportSchema: z.ZodType<SerializedEvalReport> = z.obj
   tasks: z.array(TaskReliabilitySummarySchema),
   segments: z.array(SegmentReliabilitySummarySchema),
   trials: z.array(TrialReportSchema),
-});
+}).superRefine(refineSerializedEvalReport);

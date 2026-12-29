@@ -10,7 +10,7 @@ import { compareSingleLever } from "../diagnosis/compare.ts";
 import { buildTaxonomyReport } from "../diagnosis/taxonomy.ts";
 import type { TaxonomyReport } from "../diagnosis/types.ts";
 import { redactText, redactValue } from "../redaction.ts";
-import { parseFlags, readJsonFile, runCliEntrypoint, writeJsonOutput } from "./args.ts";
+import { optionalEnv, parseFlags, readJsonFile, runCliEntrypoint, writeJsonOutput } from "./args.ts";
 import {
   SerializedEvalReportSchema,
   SingleLeverSpecSchema,
@@ -118,7 +118,7 @@ async function runPull(
     ...(cmd.since === undefined ? {} : { since: cmd.since }),
   });
   const stamp = snapshot.pulledAt.replace(/[:.]/g, "-");
-  const reportDir = resolve(env.EVAL_REPORT_DIR ?? "./reports");
+  const reportDir = resolve(optionalEnv(env, "EVAL_REPORT_DIR", "./reports"));
   const outFile = cmd.outFile ?? join(reportDir, "diagnosis", `coding-${stamp}.json`);
   await writeLabelSnapshot(outFile, snapshot);
   console.log(redactText(`snapshot: ${outFile} (${snapshot.labels.length} labels)`, secrets));

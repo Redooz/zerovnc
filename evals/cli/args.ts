@@ -15,6 +15,7 @@ export interface ParseFlagsOptions {
 }
 
 export const SECRET_ENV_KEYS = [
+  "AGENT_BEARER_TOKEN",
   "EVAL_DESKTOP_PASSWORD",
   "EVAL_AGENT_TOKEN",
   "EVAL_DESKTOP_CHECK_TOKEN",
@@ -29,7 +30,25 @@ export function collectEvalSecrets(env: Readonly<Record<string, string | undefin
     const value = env[key]?.trim();
     if (value !== undefined && value.length > 0) unique.add(value);
   }
+  const pk = env.LANGFUSE_PUBLIC_KEY?.trim();
+  const sk = env.LANGFUSE_SECRET_KEY?.trim();
+  if (pk && sk) {
+    try {
+      unique.add(btoa(`${pk}:${sk}`));
+    } catch {
+      // Non-Latin1 characters cannot be base64-encoded via btoa; raw keys remain redacted.
+    }
+  }
   return [...unique];
+}
+
+export function optionalEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+  fallback: string,
+): string {
+  const value = env[name]?.trim();
+  return value !== undefined && value.length > 0 ? value : fallback;
 }
 
 export function requireEnv(env: Readonly<Record<string, string | undefined>>, name: string): string {
@@ -151,6 +170,15 @@ export async function readJsonFile(filePath: string, secrets: readonly string[] 
   }
 }
 
+function writeToStdout(text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(text, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
 export async function writeJsonOutput(
   filePath: string | undefined,
   data: unknown,
@@ -159,7 +187,7 @@ export async function writeJsonOutput(
   const safe = secrets.length > 0 ? redactValue(data, secrets) : data;
   const json = `${JSON.stringify(safe, null, 2)}\n`;
   if (filePath === undefined) {
-    process.stdout.write(json);
+    await writeToStdout(json);
     return;
   }
   await mkdir(dirname(filePath), { recursive: true });

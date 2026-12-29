@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { z } from "zod";
 import { HttpAgentClient } from "../adapters/http-agent-client.ts";
 import { HttpDesktopControl } from "../adapters/http-desktop-control.ts";
 import { createTelemetrySinkFromEnv } from "../adapters/langfuse-adapter.ts";
@@ -10,14 +11,17 @@ import { buildTraceBundle, collectTraceBundle } from "../diagnosis/trace-bundle.
 import { loadPracticeFixtures, type DesktopAccess } from "../fixtures/schema.ts";
 import type { DesktopControl } from "../ports.ts";
 import { redactText, redactValue } from "../redaction.ts";
+import { describeError } from "../runner/poll-errors.ts";
 import type { ReliabilityProfile } from "../runner/reliability.ts";
 import { formatEvalReportJson } from "../runner/report.ts";
 import type { EvalReport } from "../runner/report-types.ts";
 import { runEvaluation, type EvalMode, type TrialOrder } from "../runner/runner.ts";
 import {
+  optionalEnv,
   parseFlags,
   parsePositiveIntFlag,
   parseProbabilityFlag,
+  readJsonFile,
   requireEnv,
   runCliEntrypoint,
 } from "./args.ts";
@@ -33,10 +37,10 @@ const EVAL_VALUE_FLAGS = [
   "out",
   "db",
   "traces-dir",
+  "config-versions",
 ] as const;
 
-const VALID_MODES: ReadonlySet<EvalMode> = new Set(["reliability", "smoke", "learning"]);
-const VALID_ORDERS: ReadonlySet<TrialOrder> = new Set(["sequential", "interleaved"]);
+const ConfigVersionsSchema = z.record(z.string().min(1), z.string().min(1));
 
 export interface EvalCliOptions {
   readonly mode: EvalMode;
@@ -46,7 +50,9 @@ export interface EvalCliOptions {
   readonly reportDir: string;
   readonly outFile?: string;
   readonly dbPath: string;
+  readonly dbPathExplicit: boolean;
   readonly tracesDir?: string;
+  readonly configVersionsFile?: string;
 }
 
 function parseEvalMode(raw: string | undefined): EvalMode {
@@ -84,14 +90,15 @@ export function parseEvalCliOptions(
   }
   const mode = parseEvalMode(parsed.values.get("mode"));
   const trialOrder = parseTrialOrder(parsed.values.get("order"));
-  const fixturesDir = resolve(parsed.values.get("fixtures") ?? env.EVAL_FIXTURES_DIR ?? "./evals/fixtures/examples");
-  const reportDir = resolve(env.EVAL_REPORT_DIR ?? "./reports");
+  const fixturesDir = resolve(
+    parsed.values.get("fixtures") ?? optionalEnv(env, "EVAL_FIXTURES_DIR", "./evals/fixtures/examples"),
+  );
+  const reportDir = resolve(optionalEnv(env, "EVAL_REPORT_DIR", "./reports"));
   const outRaw = parsed.values.get("out");
-  const dbPath = resolve(parsed.values.get("db") ?? env.DATABASE_PATH ?? "./data/agent.sqlite");
+  const dbPathExplicit = parsed.values.has("db");
+  const dbPath = resolve(parsed.values.get("db") ?? optionalEnv(env, "DATABASE_PATH", "./data/agent.sqlite"));
   const tracesRaw = parsed.values.get("traces-dir");
-  if (!VALID_MODES.has(mode) || !VALID_ORDERS.has(trialOrder)) {
-    throw new Error("Invalid eval CLI options");
-  }
+  const configVersionsRaw = parsed.values.get("config-versions");
   return {
     mode,
     profile: buildProfile(parsed.values),
@@ -100,14 +107,33 @@ export function parseEvalCliOptions(
     reportDir,
     ...(outRaw === undefined ? {} : { outFile: resolve(outRaw) }),
     dbPath,
+    dbPathExplicit,
     ...(tracesRaw === undefined ? {} : { tracesDir: resolve(tracesRaw) }),
+    ...(configVersionsRaw === undefined ? {} : { configVersionsFile: resolve(configVersionsRaw) }),
   };
 }
 
-function buildDesktopControl(env: Readonly<Record<string, string | undefined>>): DesktopControl | null {
+export async function loadConfigVersions(
+  filePath: string,
+  secrets: readonly string[] = [],
+): Promise<Record<string, string>> {
+  const raw = await readJsonFile(filePath, secrets);
+  const result = ConfigVersionsSchema.safeParse(raw);
+  if (!result.success) {
+    const details = result.error.issues.map((i) => `${i.path.join(".") || "root"}: ${i.message}`).join("; ");
+    throw new Error(redactText(`Invalid config versions "${filePath}": ${details}`, secrets));
+  }
+  return result.data;
+}
+
+export function buildDesktopControl(env: Readonly<Record<string, string | undefined>>): DesktopControl | null {
   const checkUrl = env.EVAL_DESKTOP_CHECK_URL?.trim();
   const checkToken = env.EVAL_DESKTOP_CHECK_TOKEN?.trim();
-  return checkUrl && checkToken ? new HttpDesktopControl(checkUrl, checkToken) : null;
+  if (checkUrl && checkToken) return new HttpDesktopControl(checkUrl, checkToken);
+  if (checkUrl || checkToken) {
+    throw new Error("Both EVAL_DESKTOP_CHECK_URL and EVAL_DESKTOP_CHECK_TOKEN must be set together");
+  }
+  return null;
 }
 
 async function persistTraceBundles(
@@ -117,24 +143,33 @@ async function persistTraceBundles(
   secrets: readonly string[],
 ): Promise<void> {
   for (const trial of report.trials) {
-    const bundle =
-      traceSource === undefined
-        ? buildTraceBundle({
-            evalRunId: report.evalRunId,
-            report: trial,
-            mode: report.mode,
-            traces: [],
-            secrets,
-          })
-        : await collectTraceBundle({
-            traceSource,
-            report: trial,
-            evalRunId: report.evalRunId,
-            mode: report.mode,
-            rawTaskId: trial.taskId,
-            secrets,
-          });
-    await writeTraceBundle(tracesDir, bundle);
+    try {
+      const bundle =
+        traceSource === undefined
+          ? buildTraceBundle({
+              evalRunId: report.evalRunId,
+              report: trial,
+              mode: report.mode,
+              traces: [],
+              secrets,
+            })
+          : await collectTraceBundle({
+              traceSource,
+              report: trial,
+              evalRunId: report.evalRunId,
+              mode: report.mode,
+              rawTaskId: trial.taskId,
+              secrets,
+            });
+      await writeTraceBundle(tracesDir, bundle);
+    } catch (error) {
+      console.warn(
+        redactText(
+          `warning: failed to persist trace bundle for ${trial.fixtureId}#${trial.trialIndex}: ${describeError(error)}`,
+          secrets,
+        ),
+      );
+    }
   }
 }
 
@@ -163,27 +198,35 @@ async function emitEvalOutput(
   return outFile;
 }
 
-async function runEvalCli(
+export async function runEvalCli(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
   secrets: readonly string[],
 ): Promise<number> {
   const options = parseEvalCliOptions(argv, env);
+  if (options.dbPathExplicit && !existsSync(options.dbPath)) {
+    throw new Error(redactText(`Trace database not found: ${options.dbPath}`, secrets));
+  }
+  const configVersions =
+    options.configVersionsFile === undefined
+      ? undefined
+      : await loadConfigVersions(options.configVersionsFile, secrets);
   const agentUrl = requireEnv(env, "EVAL_AGENT_URL");
   const agentToken = requireEnv(env, "EVAL_AGENT_TOKEN");
   const access: DesktopAccess = {
     url: requireEnv(env, "EVAL_DESKTOP_URL"),
     password: requireEnv(env, "EVAL_DESKTOP_PASSWORD"),
   };
+  const desktop = buildDesktopControl(env);
   const fixtures = await loadPracticeFixtures(options.fixturesDir);
   const traceSource = existsSync(options.dbPath) ? new SqliteTraceSource(options.dbPath) : undefined;
-  const telemetrySink = createTelemetrySinkFromEnv(env, { secrets });
 
   try {
+    const telemetrySink = createTelemetrySinkFromEnv(env, { secrets });
     const report = await runEvaluation({
       fixtures,
       agent: new HttpAgentClient(agentUrl, agentToken),
-      desktop: buildDesktopControl(env),
+      desktop,
       access,
       secrets,
       mode: options.mode,
@@ -191,12 +234,13 @@ async function runEvalCli(
       trialOrder: options.trialOrder,
       env,
       telemetrySink,
+      ...(configVersions === undefined ? {} : { configVersions }),
       ...(traceSource === undefined ? {} : { traceSource }),
     });
+    await emitEvalOutput(report, options, secrets);
     if (options.tracesDir !== undefined) {
       await persistTraceBundles(report, options.tracesDir, traceSource, secrets);
     }
-    await emitEvalOutput(report, options, secrets);
     return report.counts.pass === report.trials.length ? 0 : 1;
   } finally {
     traceSource?.close();
