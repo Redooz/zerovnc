@@ -1,7 +1,7 @@
 # Evals Overhaul Specification
 
-**Status:** Draft (pending user approval before implementation)
-**Related docs:** [GLOSSARY.md](../../GLOSSARY.md), [ADR 0001](../adr/0001-loop-owned-verification-authority.md), [ADR 0002](../adr/0002-code-grounded-bounded-decisions.md), [ADR 0003](../adr/0003-in-memory-secrets-and-knowledge-privacy.md), [ADR 0006](../adr/0006-eval-split-freeze-and-spend-cap.md) (to be superseded), [ADR 0008](../adr/0008-stryker-mutation-testing-setup.md), [ADR 0009](../adr/0009-trace-driven-evals-pass-k-and-calibrated-judges.md), `docs/specs/sandbox-environment.md` (on branch `docs/sandbox-glossary-and-spec`)
+**Status:** Implemented (D1–D5 stacked PRs)
+**Related docs:** [GLOSSARY.md](../../GLOSSARY.md), [ADR 0001](../adr/0001-loop-owned-verification-authority.md), [ADR 0002](../adr/0002-code-grounded-bounded-decisions.md), [ADR 0003](../adr/0003-in-memory-secrets-and-knowledge-privacy.md), ADR 0006 (superseded and removed), [ADR 0008](../adr/0008-stryker-mutation-testing-setup.md), [ADR 0009](../adr/0009-trace-driven-evals-pass-k-and-calibrated-judges.md), `docs/specs/sandbox-environment.md` (on branch `docs/sandbox-glossary-and-spec`)
 
 ---
 

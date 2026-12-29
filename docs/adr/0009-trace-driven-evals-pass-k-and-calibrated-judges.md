@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (supersedes [ADR 0006](./0006-eval-split-freeze-and-spend-cap.md) upon implementation)
+Accepted (supersedes removed ADR 0006)
 
 ## Context
 
@@ -46,5 +46,5 @@ Replace the legacy component benchmarks with a clean-slate, three-part evaluatio
 
 - `evals/` stays strictly decoupled from `src/domain` and `src/application`, and `bun test` remains 100% deterministic with zero network or Langfuse calls.
 - No semantic judge can be promoted or quoted in `pass^k` reliability numbers until it passes blind expert agreement and calibrated holdout gating.
-- Once implementation deletes `evals/bench/*`, [ADR 0006](./0006-eval-split-freeze-and-spend-cap.md) will be removed and this ADR's status promoted to `Accepted`.
+- Superseded ADR 0006 has been removed after deleting `evals/bench/*` and moving spend-cap and split-freeze invariants into `evals/spend/` and `evals/freeze/`.
 - The draft **Sandbox** spec (`docs/sandbox-glossary-and-spec`) will need matching English field names (`expected_diff`, `allowlist`, `checks[].name`, `checks[].detail`) before live integration.
