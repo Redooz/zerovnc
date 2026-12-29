@@ -8,19 +8,26 @@ export function assertValidThreshold(threshold: number): void {
   }
 }
 
+export function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function computeConfusion(
   trials: readonly LabelledTrial[],
   threshold: number,
   bars: Pick<PreRegisteredBars, "falsePositiveCost" | "falseNegativeCost">,
+  minMargin?: number,
 ): ConfusionCounts {
   assertValidThreshold(threshold);
+  if (minMargin !== undefined) assertValidThreshold(minMargin);
   let tp = 0;
   let fp = 0;
   let tn = 0;
   let fn = 0;
 
   for (const trial of trials) {
-    const predicted = trial.probability >= threshold;
+    const passesMargin = minMargin === undefined || (trial.margin ?? 1) >= minMargin;
+    const predicted = trial.probability >= threshold && passesMargin;
     if (predicted && trial.label) tp++;
     else if (predicted) fp++;
     else if (trial.label) fn++;
@@ -50,14 +57,11 @@ export function meetsPrecisionRecall(
   );
 }
 
-function compareText(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 export function computeSegmentMetrics(
   trials: readonly LabelledTrial[],
   threshold: number,
   bars: Pick<PreRegisteredBars, "falsePositiveCost" | "falseNegativeCost">,
+  minMargin?: number,
 ): SegmentMetrics[] {
   const grouped = new Map<string, Map<string, LabelledTrial[]>>();
 
@@ -87,7 +91,7 @@ export function computeSegmentMetrics(
         segmentKey,
         segmentValue,
         trialCount: bucket.length,
-        confusion: computeConfusion(bucket, threshold, bars),
+        confusion: computeConfusion(bucket, threshold, bars, minMargin),
       });
     }
   }

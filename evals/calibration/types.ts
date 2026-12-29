@@ -46,6 +46,7 @@ export interface LabelledTrial {
   readonly split: CalibrationSplit;
   readonly label: boolean;
   readonly probability: number;
+  readonly margin?: number;
   readonly blind: boolean;
   readonly secondaryLabel?: boolean;
   readonly segment?: Readonly<Record<string, string>>;
@@ -80,7 +81,9 @@ export interface ValidatedSplits {
   readonly calibration: readonly LabelledTrial[];
   readonly heldOut: readonly LabelledTrial[];
   readonly doubleLabelled: readonly LabelledTrial[];
+  readonly agreementDoubleLabelled: readonly LabelledTrial[];
   readonly manifestHash: string;
+  readonly datasetHash: string;
 }
 
 export interface AgreementDisagreement {
@@ -101,8 +104,8 @@ export interface AgreementReport {
   readonly interExpertCeiling: number;
   readonly overallAgreement: number;
   readonly overallGap: number;
-  readonly falsePositiveRate: number;
-  readonly falseNegativeRate: number;
+  readonly falsePositiveRate: number | null;
+  readonly falseNegativeRate: number | null;
   readonly passed: boolean;
   readonly reasons: readonly string[];
   readonly disagreements: readonly AgreementDisagreement[];
@@ -114,6 +117,7 @@ export interface FoldResult {
   readonly validationCount: number;
   readonly feasible: boolean;
   readonly selectedThreshold: number | null;
+  readonly selectedMinMargin?: number | null;
   readonly trainMetrics: ConfusionCounts | null;
   readonly validationMetrics: ConfusionCounts | null;
 }
@@ -121,10 +125,12 @@ export interface FoldResult {
 export interface KFoldReport {
   readonly kFolds: number;
   readonly candidateThresholds: readonly number[];
+  readonly candidateMarginThresholds?: readonly number[];
   readonly folds: readonly FoldResult[];
   readonly feasibleFoldCount: number;
   readonly infeasibleFoldCount: number;
   readonly selectedThreshold: number | null;
+  readonly selectedMinMargin?: number | null;
 }
 
 export type HoldoutAdoption = "tuned" | "default_0.50";
@@ -132,13 +138,15 @@ export type HoldoutAdoption = "tuned" | "default_0.50";
 export interface HoldoutReport {
   readonly defaultThreshold: 0.5;
   readonly candidateThreshold: number | null;
+  readonly candidateMinMargin?: number | null;
   readonly defaultMetrics: ConfusionCounts;
   readonly tunedMetrics: ConfusionCounts | null;
   readonly improvement: number;
   readonly meetsMinimums: boolean;
   readonly adopted: HoldoutAdoption;
   readonly adoptedThreshold: number;
-  readonly markerPath: string | null;
+  readonly adoptedMinMargin?: number | null;
+  readonly markerPath: string;
   readonly configHash: string;
 }
 

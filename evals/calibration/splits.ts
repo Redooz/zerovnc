@@ -1,4 +1,5 @@
 import { hashCanonical } from "../freeze/freeze-store.ts";
+import { compareText } from "./metrics.ts";
 import { MIN_LABELLED_TRIALS } from "./schema.ts";
 import type {
   CalibrationRunConfig,
@@ -76,7 +77,7 @@ function partitionAndCheckIntegrity(trials: readonly LabelledTrial[]): {
 
 function computeManifestHash(frozenVersions: FrozenVersions, trials: readonly LabelledTrial[]): string {
   const entries = [...trials]
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .sort((a, b) => compareText(a.id, b.id))
     .map((trial) => ({
       id: trial.id,
       sessionId: trial.sessionId,
@@ -84,6 +85,24 @@ function computeManifestHash(frozenVersions: FrozenVersions, trials: readonly La
       split: trial.split,
     }));
   return hashCanonical({ frozenVersions, entries });
+}
+
+function computeDatasetHash(trials: readonly LabelledTrial[]): string {
+  const entries = [...trials]
+    .sort((a, b) => compareText(a.id, b.id))
+    .map((trial) => ({
+      id: trial.id,
+      sessionId: trial.sessionId,
+      screenId: trial.screenId,
+      split: trial.split,
+      label: trial.label,
+      secondaryLabel: trial.secondaryLabel ?? null,
+      probability: trial.probability,
+      margin: trial.margin ?? null,
+      blind: trial.blind,
+      segment: trial.segment ?? null,
+    }));
+  return hashCanonical(entries);
 }
 
 export function validateSplits(config: CalibrationRunConfig, dataset: ScoredDataset): ValidatedSplits {
@@ -109,11 +128,15 @@ export function validateSplits(config: CalibrationRunConfig, dataset: ScoredData
     );
   }
 
+  const agreementDoubleLabelled = buckets.doubleLabelled.filter((trial) => trial.split !== "held_out");
+
   return {
     rubricDev: buckets.rubricDev,
     calibration: buckets.calibration,
     heldOut: buckets.heldOut,
     doubleLabelled: buckets.doubleLabelled,
+    agreementDoubleLabelled,
     manifestHash: computeManifestHash(dataset.frozenVersions, dataset.trials),
+    datasetHash: computeDatasetHash(dataset.trials),
   };
 }

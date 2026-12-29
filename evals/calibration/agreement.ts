@@ -43,8 +43,8 @@ export function evaluateAgreement(
   const overallGap = Math.max(0, interExpertCeiling - overallAgreement);
   const negatives = counts.fp + counts.tn;
   const positives = counts.tp + counts.fn;
-  const falsePositiveRate = negatives === 0 ? 0 : counts.fp / negatives;
-  const falseNegativeRate = positives === 0 ? 0 : counts.fn / positives;
+  const falsePositiveRate = negatives === 0 ? null : counts.fp / negatives;
+  const falseNegativeRate = positives === 0 ? null : counts.fn / positives;
 
   const reasons: string[] = [];
   if (overallGap > bars.maxOverallAgreementDivergence) {
@@ -52,12 +52,16 @@ export function evaluateAgreement(
       `overall agreement gap ${overallGap.toFixed(4)} exceeds max ${bars.maxOverallAgreementDivergence}`,
     );
   }
-  if (falsePositiveRate > bars.maxFalsePositiveDivergence) {
+  if (falsePositiveRate === null) {
+    reasons.push("false-positive divergence unmeasurable (no negative rubric_dev trials)");
+  } else if (falsePositiveRate > bars.maxFalsePositiveDivergence) {
     reasons.push(
       `false-positive divergence ${falsePositiveRate.toFixed(4)} exceeds max ${bars.maxFalsePositiveDivergence}`,
     );
   }
-  if (falseNegativeRate > bars.maxFalseNegativeDivergence) {
+  if (falseNegativeRate === null) {
+    reasons.push("false-negative divergence unmeasurable (no positive rubric_dev trials)");
+  } else if (falseNegativeRate > bars.maxFalseNegativeDivergence) {
     reasons.push(
       `false-negative divergence ${falseNegativeRate.toFixed(4)} exceeds max ${bars.maxFalseNegativeDivergence}`,
     );

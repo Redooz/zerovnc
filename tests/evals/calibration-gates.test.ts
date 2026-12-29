@@ -1,15 +1,21 @@
 import { describe, expect, it } from "bun:test";
 import {
   auditPerceptionDisabledState,
+  callWithSpendGuard,
   scoreDecisionJudge,
   scoreGroundingGate,
   scoreVerificationGate,
 } from "../../evals/calibration/index.ts";
-import { BudgetExceededError, emptyLedger } from "../../evals/spend/ledger.ts";
+import { BudgetExceededError, emptyLedger, type LedgerState } from "../../evals/spend/ledger.ts";
 import type { ModelRoute } from "../../src/application/models/route.ts";
 import type { DecisionOutput, DecisionRequest } from "../../src/application/ports/decision-model.ts";
 import type { ModelCallMetadata } from "../../src/application/ports/perception-model.ts";
-import type { BooleanQuestion, ChoiceQuestion, ScoreQuestion } from "../../src/domain/decisions/decision.ts";
+import {
+  DecisionError,
+  type BooleanQuestion,
+  type ChoiceQuestion,
+  type ScoreQuestion,
+} from "../../src/domain/decisions/decision.ts";
 import type { ObservedElement } from "../../src/domain/perception/observation.ts";
 
 function makeMetadata(costUsd: number | null = 0.02): ModelCallMetadata {
@@ -198,44 +204,153 @@ describe("semantic gate adapters & spend guard", () => {
     expect(result.recordedCostUsd).toBe(0.01);
   });
 
-  it("fails closed on BudgetExceededError without calling the route", async () => {
-    const calls: DecisionRequest[] = [];
-    const route = makeFakeRoute(
-      {
-        answer: {
-          kind: "boolean",
-          questionId: BOOLEAN_QUESTION.id,
-          answer: "yes",
-          probabilityYes: 0.9,
-          confidence: 0.9,
-          evidenceIds: [],
-        },
-        metadata: makeMetadata(0.01),
-      },
-      calls,
-    );
+  it("validates answers across all three gate adapters and persists spend even when validation fails", async () => {
+    const persisted: LedgerState[] = [];
+    const persist = (state: LedgerState) => persisted.push(state);
 
+    const badGroundingRoute = makeFakeRoute({
+      answer: {
+        kind: "choice",
+        questionId: CHOICE_QUESTION.id,
+        selected: "e2",
+        probabilities: { e1: 0.7, e2: 0.2, none: 0.05, insufficient_evidence: 0.05 },
+        confidence: 0.7,
+        evidenceIds: [],
+      },
+      metadata: makeMetadata(0.012),
+    });
+    await expect(
+      scoreGroundingGate({
+        request: { question: CHOICE_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+        inBox: true,
+        route: badGroundingRoute,
+        spendGuard: { ledger: emptyLedger(1), estimatedCostUsd: 0.05, runId: "r1", category: "g", persist },
+      }),
+    ).rejects.toBeInstanceOf(DecisionError);
+    expect(persisted.at(-1)?.spentUsd).toBeCloseTo(0.012, 6);
+
+    const badVerificationRoute = makeFakeRoute({
+      answer: {
+        kind: "score",
+        questionId: "wrong_id",
+        level: "supported",
+        probabilities: { supported: 0.8, contradicted: 0.1, insufficient_evidence: 0.1 },
+        confidence: 0.8,
+        evidenceIds: [],
+      },
+      metadata: makeMetadata(0.013),
+    });
+    await expect(
+      scoreVerificationGate({
+        request: { question: SCORE_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+        route: badVerificationRoute,
+        spendGuard: { ledger: emptyLedger(1), estimatedCostUsd: 0.05, runId: "r2", category: "v", persist },
+      }),
+    ).rejects.toBeInstanceOf(DecisionError);
+    expect(persisted.at(-1)?.spentUsd).toBeCloseTo(0.013, 6);
+
+    const badJudgeRoute = makeFakeRoute({
+      answer: {
+        kind: "boolean",
+        questionId: BOOLEAN_QUESTION.id,
+        answer: "yes",
+        probabilityYes: 0.2,
+        confidence: 0.8,
+        evidenceIds: [],
+      },
+      metadata: makeMetadata(0.014),
+    });
     await expect(
       scoreDecisionJudge({
-        request: {
-          question: BOOLEAN_QUESTION,
-          evidence: [],
-          signal: new AbortController().signal,
-          timeoutMs: 5000,
-        },
-        route,
-        spendGuard: {
-          ledger: emptyLedger(0.01),
-          estimatedCostUsd: 0.05,
-          runId: "cal-cap",
-          category: "decision_judge",
-        },
+        request: { question: BOOLEAN_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+        route: badJudgeRoute,
+        spendGuard: { ledger: emptyLedger(1), estimatedCostUsd: 0.05, runId: "r3", category: "j", persist },
       }),
-    ).rejects.toBeInstanceOf(BudgetExceededError);
-    expect(calls).toHaveLength(0);
+    ).rejects.toBeInstanceOf(DecisionError);
+    expect(persisted.at(-1)?.spentUsd).toBeCloseTo(0.014, 6);
   });
 
-  it("rejects mismatched answer kinds and missing supported probability keys", async () => {
+  it("enforces positive estimate, exact remaining boundary, zero actual cost, sequential accumulation, and reservation persistence on throw", async () => {
+    const okRoute = makeFakeRoute({
+      answer: {
+        kind: "boolean",
+        questionId: BOOLEAN_QUESTION.id,
+        answer: "yes",
+        probabilityYes: 0.9,
+        confidence: 0.9,
+        evidenceIds: [],
+      },
+      metadata: makeMetadata(0),
+    });
+
+    for (const badEstimate of [0, -0.01, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        callWithSpendGuard(okRoute, { question: BOOLEAN_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 }, {
+          ledger: emptyLedger(1),
+          estimatedCostUsd: badEstimate,
+          runId: "bad",
+          category: "j",
+        }),
+      ).rejects.toThrow(/Invalid estimatedCostUsd/);
+    }
+
+    const exact = await callWithSpendGuard(
+      okRoute,
+      { question: BOOLEAN_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+      { ledger: emptyLedger(0.05), estimatedCostUsd: 0.05, runId: "exact", category: "j" },
+    );
+    expect(exact.recordedCostUsd).toBe(0);
+    expect(exact.ledger.spentUsd).toBe(0);
+
+    const paidRoute = makeFakeRoute({
+      answer: {
+        kind: "boolean",
+        questionId: BOOLEAN_QUESTION.id,
+        answer: "yes",
+        probabilityYes: 0.9,
+        confidence: 0.9,
+        evidenceIds: [],
+      },
+      metadata: makeMetadata(0.03),
+    });
+    const first = await callWithSpendGuard(
+      paidRoute,
+      { question: BOOLEAN_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+      { ledger: emptyLedger(0.05), estimatedCostUsd: 0.03, runId: "seq-1", category: "j" },
+    );
+    await expect(
+      callWithSpendGuard(
+        paidRoute,
+        { question: BOOLEAN_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+        { ledger: first.ledger, estimatedCostUsd: 0.03, runId: "seq-2", category: "j" },
+      ),
+    ).rejects.toBeInstanceOf(BudgetExceededError);
+
+    const snapshots: LedgerState[] = [];
+    const failingRoute: ModelRoute<DecisionRequest, DecisionOutput> = {
+      model: "openai/gpt-5-mini",
+      async call(): Promise<DecisionOutput> {
+        throw new Error("provider timeout");
+      },
+    };
+    await expect(
+      callWithSpendGuard(
+        failingRoute,
+        { question: BOOLEAN_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+        {
+          ledger: emptyLedger(1),
+          estimatedCostUsd: 0.07,
+          runId: "fail",
+          category: "j",
+          persist: (state) => snapshots.push(state),
+        },
+      ),
+    ).rejects.toThrow("provider timeout");
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]?.spentUsd).toBeCloseTo(0.07, 6);
+  });
+
+  it("rejects mismatched answer kinds and missing custom supported probability key", async () => {
     const wrongKindRoute = makeFakeRoute({
       answer: {
         kind: "boolean",
@@ -247,7 +362,6 @@ describe("semantic gate adapters & spend guard", () => {
       },
       metadata: makeMetadata(0.01),
     });
-
     await expect(
       scoreGroundingGate({
         request: { question: CHOICE_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
@@ -262,25 +376,25 @@ describe("semantic gate adapters & spend guard", () => {
         kind: "score",
         questionId: SCORE_QUESTION.id,
         level: "contradicted",
-        probabilities: { contradicted: 0.9, insufficient_evidence: 0.1 },
-        confidence: 0.9,
+        probabilities: { supported: 0.1, contradicted: 0.8, insufficient_evidence: 0.1 },
+        confidence: 0.8,
         evidenceIds: [],
       },
       metadata: makeMetadata(0.01),
     });
-
     await expect(
       scoreVerificationGate({
         request: { question: SCORE_QUESTION, evidence: [], signal: new AbortController().signal, timeoutMs: 1000 },
+        supportedKey: "custom_key",
         route: missingKeyRoute,
         spendGuard: { ledger: emptyLedger(1), estimatedCostUsd: 0.01, runId: "r", category: "v" },
       }),
-    ).rejects.toThrow(/missing probability for "supported"/);
+    ).rejects.toThrow(/missing probability for "custom_key"/);
   });
 });
 
 describe("auditPerceptionDisabledState", () => {
-  it("counts exhaustive unlabeled disabled elements as false flags and ignores them on non-exhaustive screens", () => {
+  it("counts exhaustive unlabeled disabled elements, ignores unlabeled enabled elements, and tracks missing enabled elements", () => {
     const report = auditPerceptionDisabledState([
       {
         screenId: "exhaustive-1",
@@ -290,12 +404,14 @@ describe("auditPerceptionDisabledState", () => {
           makeElement("e2", true),
           makeElement("e3", false),
           makeElement("e4", true),
+          makeElement("e5", false),
         ],
         groundTruth: [
           { elementId: "e1", disabled: true },
           { elementId: "e2", disabled: false },
           { elementId: "e3", disabled: false },
           { elementId: "missing-disabled", disabled: true },
+          { elementId: "missing-enabled", disabled: false },
         ],
       },
       {
@@ -310,7 +426,7 @@ describe("auditPerceptionDisabledState", () => {
     expect(report.fp).toBe(2);
     expect(report.tn).toBe(1);
     expect(report.fn).toBe(2);
-    expect(report.missingCount).toBe(1);
+    expect(report.missingCount).toBe(2);
     expect(report.precision).toBeCloseTo(1 / 3, 6);
     expect(report.recall).toBeCloseTo(1 / 3, 6);
     expect(report.falseFlags).toEqual([
@@ -319,17 +435,36 @@ describe("auditPerceptionDisabledState", () => {
     ]);
   });
 
-  it("returns null precision and recall when denominators are zero", () => {
-    const report = auditPerceptionDisabledState([
-      {
-        screenId: "empty-1",
-        exhaustive: true,
-        elements: [makeElement("e1", false)],
-        groundTruth: [{ elementId: "e1", disabled: false }],
-      },
-    ]);
-    expect(report.precision).toBeNull();
-    expect(report.recall).toBeNull();
-    expect(report.falseFlags).toEqual([]);
+  it("rejects duplicate element.id and duplicate truth.elementId, and handles empty screens", () => {
+    expect(() =>
+      auditPerceptionDisabledState([
+        {
+          screenId: "dup-el",
+          exhaustive: true,
+          elements: [makeElement("e1", true), makeElement("e1", false)],
+          groundTruth: [],
+        },
+      ]),
+    ).toThrow(/Duplicate element id "e1"/);
+
+    expect(() =>
+      auditPerceptionDisabledState([
+        {
+          screenId: "dup-gt",
+          exhaustive: true,
+          elements: [makeElement("e1", true)],
+          groundTruth: [
+            { elementId: "e1", disabled: true },
+            { elementId: "e1", disabled: false },
+          ],
+        },
+      ]),
+    ).toThrow(/Duplicate ground truth elementId "e1"/);
+
+    const empty = auditPerceptionDisabledState([]);
+    expect(empty.tp).toBe(0);
+    expect(empty.precision).toBeNull();
+    expect(empty.recall).toBeNull();
+    expect(empty.screens).toEqual([]);
   });
 });

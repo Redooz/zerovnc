@@ -41,12 +41,53 @@ export interface PerceptionDisabledAuditReport {
   readonly screens: readonly PerceptionDisabledScreenAudit[];
 }
 
-function auditSingleScreen(screen: PerceptionDisabledScreen): PerceptionDisabledScreenAudit {
+function indexScreenElements(screen: PerceptionDisabledScreen): Map<string, boolean> {
   const predictedById = new Map<string, boolean>();
   for (const element of screen.elements) {
+    if (predictedById.has(element.id)) {
+      throw new Error(`Duplicate element id ${JSON.stringify(element.id)} on screen ${JSON.stringify(screen.screenId)}`);
+    }
     predictedById.set(element.id, element.disabled === true);
   }
+  return predictedById;
+}
+
+function assertUniqueGroundTruth(screen: PerceptionDisabledScreen): Set<string> {
   const labelledIds = new Set<string>();
+  for (const truth of screen.groundTruth) {
+    if (labelledIds.has(truth.elementId)) {
+      throw new Error(
+        `Duplicate ground truth elementId ${JSON.stringify(truth.elementId)} on screen ${JSON.stringify(screen.screenId)}`,
+      );
+    }
+    labelledIds.add(truth.elementId);
+  }
+  return labelledIds;
+}
+
+function auditExhaustiveExtras(
+  screen: PerceptionDisabledScreen,
+  labelledIds: ReadonlySet<string>,
+  falseFlags: DisabledFalseFlag[],
+): number {
+  if (!screen.exhaustive) return 0;
+  let extraFp = 0;
+  for (const element of screen.elements) {
+    if (!labelledIds.has(element.id) && element.disabled === true) {
+      extraFp++;
+      falseFlags.push({
+        screenId: screen.screenId,
+        elementId: element.id,
+        reason: "unlabeled_disabled_on_exhaustive_screen",
+      });
+    }
+  }
+  return extraFp;
+}
+
+function auditSingleScreen(screen: PerceptionDisabledScreen): PerceptionDisabledScreenAudit {
+  const predictedById = indexScreenElements(screen);
+  const labelledIds = assertUniqueGroundTruth(screen);
   const missingElementIds: string[] = [];
   const falseFlags: DisabledFalseFlag[] = [];
   let tp = 0;
@@ -55,7 +96,6 @@ function auditSingleScreen(screen: PerceptionDisabledScreen): PerceptionDisabled
   let fn = 0;
 
   for (const truth of screen.groundTruth) {
-    labelledIds.add(truth.elementId);
     const predicted = predictedById.get(truth.elementId);
     if (predicted === undefined) {
       missingElementIds.push(truth.elementId);
@@ -74,19 +114,7 @@ function auditSingleScreen(screen: PerceptionDisabledScreen): PerceptionDisabled
     else tn++;
   }
 
-  if (screen.exhaustive) {
-    for (const element of screen.elements) {
-      if (!labelledIds.has(element.id) && element.disabled === true) {
-        fp++;
-        falseFlags.push({
-          screenId: screen.screenId,
-          elementId: element.id,
-          reason: "unlabeled_disabled_on_exhaustive_screen",
-        });
-      }
-    }
-  }
-
+  fp += auditExhaustiveExtras(screen, labelledIds, falseFlags);
   return { screenId: screen.screenId, exhaustive: screen.exhaustive, tp, fp, tn, fn, missingElementIds, falseFlags };
 }
 

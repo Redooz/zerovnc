@@ -9,16 +9,30 @@ import type {
   PreRegisteredBars,
 } from "./types.ts";
 
-export interface HoldoutEvaluationOptions {
+export interface HoldoutGuardContext {
   readonly configHash: string;
-  readonly markerPath?: string;
   readonly frozenConfigPath?: string;
   readonly expectedConfigHash?: string;
+  readonly datasetHash?: string;
+  readonly splitManifestHash?: string;
+}
+
+export interface HoldoutEvaluationOptions extends HoldoutGuardContext {
+  readonly markerPath: string;
+  readonly candidateMinMargin?: number | null;
   readonly recordedAt?: string;
 }
 
-function assertFrozenConfigMatches(config: CalibrationRunConfig, frozenConfigPath: string): void {
-  const frozen = loadFrozen(frozenConfigPath);
+function resolveFrozenGraderModel(models: Readonly<Record<string, string>>): string | undefined {
+  if (Object.hasOwn(models, "grader")) return models.grader;
+  const keys = Object.keys(models);
+  return keys.length === 1 ? models[keys[0]!] : undefined;
+}
+
+function collectVersionMismatches(
+  config: CalibrationRunConfig,
+  frozen: ReturnType<typeof loadFrozen>,
+): string[] {
   const mismatches: string[] = [];
   if (frozen.rubricVersion !== config.frozenVersions.rubricVersion) {
     mismatches.push(`rubricVersion (${frozen.rubricVersion} != ${config.frozenVersions.rubricVersion})`);
@@ -33,9 +47,35 @@ function assertFrozenConfigMatches(config: CalibrationRunConfig, frozenConfigPat
       `scoreMatrixVersion (${frozen.scoreMatrixVersion} != ${config.frozenVersions.scoreMatrixVersion})`,
     );
   }
+  const frozenGrader = resolveFrozenGraderModel(frozen.models);
+  if (frozenGrader !== config.frozenVersions.graderModel) {
+    mismatches.push(`models.grader (${frozenGrader ?? "missing"} != ${config.frozenVersions.graderModel})`);
+  }
+  return mismatches;
+}
+
+function assertFrozenConfigMatches(config: CalibrationRunConfig, context: HoldoutGuardContext): void {
+  if (context.frozenConfigPath === undefined) return;
+  const frozen = loadFrozen(context.frozenConfigPath);
+  const mismatches = collectVersionMismatches(config, frozen);
+  if (context.datasetHash === undefined || frozen.datasetHash !== context.datasetHash) {
+    mismatches.push(`datasetHash (${frozen.datasetHash} != ${context.datasetHash ?? "missing"})`);
+  }
+  if (context.splitManifestHash === undefined || frozen.splitManifestHash !== context.splitManifestHash) {
+    mismatches.push(`splitManifestHash (${frozen.splitManifestHash} != ${context.splitManifestHash ?? "missing"})`);
+  }
   if (mismatches.length > 0) {
     throw new Error(`Frozen config mismatch before holdout: ${mismatches.join(", ")}`);
   }
+}
+
+export function assertHoldoutConfigValid(config: CalibrationRunConfig, context: HoldoutGuardContext): void {
+  if (context.expectedConfigHash !== undefined && context.expectedConfigHash !== context.configHash) {
+    throw new Error(
+      `Holdout config hash mismatch: expected ${context.expectedConfigHash}, got ${context.configHash}`,
+    );
+  }
+  assertFrozenConfigMatches(config, context);
 }
 
 function computeCostNormalizedImprovement(
@@ -45,23 +85,14 @@ function computeCostNormalizedImprovement(
 ): number {
   const positives = defaultMetrics.tp + defaultMetrics.fn;
   const negatives = defaultMetrics.fp + defaultMetrics.tn;
-  const totalPossibleCost = positives * bars.falseNegativeCost + negatives * bars.falsePositiveCost;
+  const scale = Math.max(bars.falsePositiveCost, bars.falseNegativeCost);
+  const fpUnit = bars.falsePositiveCost / scale;
+  const fnUnit = bars.falseNegativeCost / scale;
+  const totalPossibleCost = positives * fnUnit + negatives * fpUnit;
   if (totalPossibleCost === 0) return 0;
-  return (defaultMetrics.errorCost - tunedMetrics.errorCost) / totalPossibleCost;
-}
-
-function assertHoldoutGuards(config: CalibrationRunConfig, options: HoldoutEvaluationOptions): void {
-  if (options.expectedConfigHash !== undefined && options.expectedConfigHash !== options.configHash) {
-    throw new Error(
-      `Holdout config hash mismatch: expected ${options.expectedConfigHash}, got ${options.configHash}`,
-    );
-  }
-  if (options.frozenConfigPath !== undefined) {
-    assertFrozenConfigMatches(config, options.frozenConfigPath);
-  }
-  if (options.markerPath !== undefined) {
-    assertHoldoutAllowed(options.markerPath);
-  }
+  const savedCost =
+    (defaultMetrics.fp - tunedMetrics.fp) * fpUnit + (defaultMetrics.fn - tunedMetrics.fn) * fnUnit;
+  return savedCost / totalPossibleCost;
 }
 
 function selectHoldoutDecision(
@@ -99,22 +130,26 @@ export function evaluateHoldoutOnce(
   candidateThreshold: number | null,
   options: HoldoutEvaluationOptions,
 ): HoldoutReport {
-  assertHoldoutGuards(config, options);
+  assertHoldoutConfigValid(config, options);
+  assertHoldoutAllowed(options.markerPath);
 
   const bars = config.preRegisteredBars;
   const defaultMetrics = computeConfusion(heldOut, DEFAULT_THRESHOLD, bars);
-  const tunedMetrics = candidateThreshold === null ? null : computeConfusion(heldOut, candidateThreshold, bars);
+  const minMargin = options.candidateMinMargin ?? undefined;
+  const tunedMetrics =
+    candidateThreshold === null ? null : computeConfusion(heldOut, candidateThreshold, bars, minMargin);
   const decision = selectHoldoutDecision(defaultMetrics, tunedMetrics, candidateThreshold, bars);
-
-  if (options.markerPath !== undefined) {
-    recordHoldoutRun(options.markerPath, {
-      configHash: options.configHash,
-      recordedAt: options.recordedAt ?? new Date().toISOString(),
-      runId: config.runId,
-    });
+  if (!Number.isFinite(decision.improvement)) {
+    throw new Error(`Holdout improvement is not finite: ${String(decision.improvement)}`);
   }
 
-  return {
+  recordHoldoutRun(options.markerPath, {
+    configHash: options.configHash,
+    recordedAt: options.recordedAt ?? new Date().toISOString(),
+    runId: config.runId,
+  });
+
+  const report: HoldoutReport = {
     defaultThreshold: DEFAULT_THRESHOLD,
     candidateThreshold,
     defaultMetrics,
@@ -123,7 +158,13 @@ export function evaluateHoldoutOnce(
     meetsMinimums: decision.meetsMinimums,
     adopted: decision.adopted,
     adoptedThreshold: decision.adoptedThreshold,
-    markerPath: options.markerPath ?? null,
+    markerPath: options.markerPath,
     configHash: options.configHash,
+  };
+  if (options.candidateMinMargin === undefined) return report;
+  return {
+    ...report,
+    candidateMinMargin: options.candidateMinMargin,
+    adoptedMinMargin: decision.adopted === "tuned" ? options.candidateMinMargin : null,
   };
 }

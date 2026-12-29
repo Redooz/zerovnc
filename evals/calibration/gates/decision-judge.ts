@@ -1,7 +1,7 @@
 import type { ModelRoute } from "../../../src/application/models/route.ts";
 import type { DecisionOutput, DecisionRequest } from "../../../src/application/ports/decision-model.ts";
 import type { ModelCallMetadata } from "../../../src/application/ports/perception-model.ts";
-import type { BooleanAnswer, BooleanQuestion } from "../../../src/domain/decisions/decision.ts";
+import { validateAnswer, type BooleanAnswer, type BooleanQuestion } from "../../../src/domain/decisions/decision.ts";
 import type { LedgerState } from "../../spend/ledger.ts";
 import { callWithSpendGuard, type SpendGuard } from "./spend-guard.ts";
 
@@ -27,6 +27,7 @@ export async function scoreDecisionJudge(input: DecisionJudgeInput): Promise<Dec
   if (answer.kind !== "boolean") {
     throw new Error(`Expected boolean answer for decision judge, received ${answer.kind}`);
   }
+  validateAnswer(input.request.question, answer);
   return {
     answer: answer.answer,
     probabilityYes: answer.probabilityYes,

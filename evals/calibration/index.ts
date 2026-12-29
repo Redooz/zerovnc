@@ -28,10 +28,11 @@ export {
   type VerificationGateInput,
   type VerificationGateResult,
 } from "./gates/verification-gate.ts";
-export { evaluateHoldoutOnce, type HoldoutEvaluationOptions } from "./holdout.ts";
+export { assertHoldoutConfigValid, evaluateHoldoutOnce, type HoldoutEvaluationOptions, type HoldoutGuardContext } from "./holdout.ts";
 export { buildStratifiedFolds, DEFAULT_CANDIDATE_THRESHOLDS, runStratifiedKFold } from "./kfold.ts";
 export {
   assertValidThreshold,
+  compareText,
   computeConfusion,
   computeSegmentMetrics,
   DEFAULT_THRESHOLD,

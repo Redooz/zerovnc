@@ -67,6 +67,7 @@ const LabelledTrialSchema = z
     split: CalibrationSplitSchema,
     label: z.boolean(),
     probability: UnitClosedSchema,
+    margin: UnitClosedSchema.optional(),
     blind: z.boolean(),
     secondaryLabel: z.boolean().optional(),
     segment: z.record(z.string(), z.string()).optional(),
